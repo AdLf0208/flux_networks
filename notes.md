@@ -905,3 +905,173 @@ Skills: superpowers/using-superpowers, brainstorming, writing-plans, test-driven
 
 Package: `fluxnetworks.hmod`, **133,581 B**, sha256
 `a6d7c93ecf4b9db2dcd81669bae99dc1194889a71ccbf79b24b94bd58e5f38b4`.
+
+## Recut to 11cd443 (2026-12-12, version 0.2.3)
+
+**Pin:** Horizon `11cd4438f756aa5ed1fb90802dfde0cf7a9e38be` + horizon-mixins
+`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`, `package_format` 6, `content_api` "0.2".
+The previous pin `0a875da` is retired (its SDK assets answer 404), so 0.2.2 could not
+be rebuilt and its manifest is refused by the launcher; this slice re-cuts the same
+package at the new pin. Class `content`, tier `machines`, licence MIT rank 0,
+unchanged. No publishing in this slice.
+
+### Repin procedure and diff gate
+
+`ports/tools/repin-port.sh fluxnetworks --bump patch --print-diff` first
+(`evidence/fluxnetworks/repin-11cd443/repin-dryrun.log`, EXIT:0): the manifest diff
+was version `0.2.2` to `0.2.3` and `[native] horizon`
+`0a875da91dbb0fdcb7ba8c42c11341aa229af51a` to
+`11cd4438f756aa5ed1fb90802dfde0cf7a9e38be` only, mixins unchanged. `--apply` then
+staged `.horizon/sdk/` at 11cd443 and removed the two retired `.horizon/cache/`
+folders (`repin-apply.log`, EXIT:0). `Cargo.toml` version was raised to 0.2.3 to
+match (the repin script moves only `horizon-mod.toml`; precedent ironjetpacks recut).
+
+`src/runtime.rs` is byte-identical before, after, and inside the package:
+SHA-256 `8cbbdb78a139329d2a236f0c514ad7fbe0a2a054e21861e2e28fdd252a06fe4f` in all
+three places. That hash includes the slice-2 creating-flux additions documented
+above (measured at 0.2.2 as `8cbbdb78...a06fe4f`, same file); this recut changed no
+source. The launcher compiled the unchanged glue against the 11cd443 SDK in 13 s,
+so no additive-API glue fix was forced and there is no new TDD-red defect.
+
+Scoped environment: `HORIZON_SDK_BASE=/home/adlf/Desktop/all_the_mods_10_rust_rewrite/ports/_shared/sdk/11cd443/channel`
+was set only inside the bash commands running `cargo horizon-mod check`/`fits`
+(stated per brief). All cargo steps ran local-only through `build-slot.sh`
+(`BUILD_LOCAL=1`, wrapped `bash -c 'cd ports/fluxnetworks && ...'`, no
+`--target-dir`, `rm -f Cargo.lock` before each build, `CARGO_INCREMENTAL=0`).
+The launcher build ran with a fresh instance
+`HORIZON_E2E_INSTANCE=fluxnetworks-e2e-11cd443`, because the default `e2e`
+instance's base version is judged by the launcher and a stale instance can leave
+a new-pin package out (slice-2 trap 8; `launcher-game.sh` now also pins the
+instance to the nightly).
+
+### Ladder (0.2.3, evidence in `ports/_shared/evidence/fluxnetworks/repin-11cd443/`)
+
+| Step | Command | Result | Evidence |
+|---|---|---|---|
+| dry-run repin | `repin-port.sh fluxnetworks --bump patch --print-diff` | EXIT:0, version+pin diff only | `repin-dryrun.log` |
+| apply repin | `repin-port.sh fluxnetworks --bump patch --apply` | EXIT:0 | `repin-apply.log` |
+| tests | `cargo test --offline` | **37 passed**, 0 failed, TEST_EXIT:0 | `sdk-test.log` |
+| lints | `cargo clippy --all-targets --offline -- -D warnings` | exit 0, 0 warnings | `clippy.log` |
+| format | `cargo fmt --check` | clean, FMT_EXIT:0 | `fmt.log` |
+| package x2 | `rm -f Cargo.lock; cargo horizon-mod build`, twice, `cmp` | **byte-identical**, 133,608 B | `sdk-build.log`, `sdk-build-second.log` |
+| registry check | `cargo horizon-mod check fluxnetworks.hmod` | **exit 0**, 133,608 B, SHA-256 `466356ce...957d` | `sdk-check-fits.log` |
+| fits the pin | `cargo horizon-mod fits fluxnetworks.hmod --build 11cd4438f756aa5ed1fb90802dfde0cf7a9e38be` | `11cd443 made for`, FITS_EXIT:0 | `sdk-check-fits.log` |
+| package gate | `python3 ports/tools/verify-sdk-package.py fluxnetworks` | **1/1 verified**, VERIFY_EXIT:0 | `verify.log` |
+| entries/uses | `unzip -l`, `uses.json` | 127 entries, no packed `Cargo.lock`, `made_for` 11cd443, 346 uses entries | this session |
+| runtime in package | `unzip -p ... src/runtime.rs \| sha256sum` | `8cbbdb78...a06fe4f`, same as tree | this session |
+| content carry | `python3 tools/carry_content.py --check` | lists the 7 known loot-table DIFFs only (below), CARRY_EXIT:0 | `carry-check.log` |
+
+`check` output, verbatim:
+
+```
+fluxnetworks 0.2.3 (native-mod, format native-1/11cd4438f756aa5ed1fb90802dfde0cf7a9e38be/e59da9094f0c2fdda6c627fe9eff22dec6a906f0, for 26.3)
+  133608 bytes, SHA-256 466356cea54596368b5b406ec51b96c7e4544b02942ef6e4f2cddbf9a429057d, unsigned
+  native source: unsandboxed; not executed by the registry check. Compile and test against the exact pinned Horizon and Mixins revisions before review.
+```
+
+Two ladder notes, both measured this slice and neither a recut regression:
+
+- **The carry `--check` loot DIFFs are the documented 26.3 loot fix, not drift.**
+  `carry_content.py` still generates the 1.21.1 condition wrapper
+  `{"condition": "minecraft:survives_explosion"}`; the in-tree tables carry the
+  fixed 26.3 shape `{"condition": {"type": "minecraft:survives_explosion"}}`
+  (the 0.2.1 review fix above, without which the world does not load). The seven
+  DIFF lines are exactly those seven files. Regenerating would reintroduce the
+  load failure, so the tree is left as shipped.
+- **The first `verify-sdk-package.py` attempt was killed while queued** behind 19
+  slot waiters (it runs no cargo; the queue position was the fault, not the
+  package). It was re-run directly and passed 1/1 above. No slot was held by it.
+
+### In-game proof on the launcher-built game (11cd443)
+
+`HORIZON_E2E_INSTANCE=fluxnetworks-e2e-11cd443 ports/tools/launcher-game.sh build fluxnetworks --rebuild`
+compiled fluxnetworks 0.2.3 against `nightly-2026-12-06-11cd443`
+(`native-11cd443-e3b4c0816ef9`, EXIT:0, `launcher-build.log`). The e2e harness
+launches `--offscreen` (its `click-slot` crafting legs need a renderer), so there
+is no screenshot claim; every assertion below is a parsed `ctl` value.
+
+| Leg | Result | Evidence |
+|---|---|---|
+| modded game, headline scenario | **PASS + EXIT:0** | `repin-11cd443/e2e-launcher.log` |
+| unmodded control game (`GAME=$CONTROL_GAME`) | **FAIL + EXIT:1** | `repin-11cd443/e2e-launcher-control.log` |
+| `SELFTEST=1` counterfactual | **FAIL + EXIT:1** | `repin-11cd443/e2e-launcher-selftest.log` |
+
+Measured on the recut bytes, verbatim from `e2e-launcher.log`:
+
+- creation: stone base refused (8 redstone left, 0 dust); bedrock press 8 to 8
+  dust with gap `minecraft:cobblestone`; empty press made nothing; flux-block
+  base 8 to 8 dust (gap `minecraft:obsidian`); 576 redstone gave 512 dust and
+  left exactly one 64 stack.
+- recipes: all seven carried shaped recipes crafted in a real crafting table
+  with declared id and count (`flux_core` x4, the other six x1), ingredients
+  consumed, and both wrong patterns left the result slot `null`
+  (`CRAFTED:` line in the log).
+- network: unlinked control moved nothing (source held 1,000,000 FE); joined,
+  `source: -1080000 FE in 9 ticks; receiver: +840000 FE in 7 ticks; network
+  holds 16000000 FE` (120,000 FE/t on both sides), a point on another network
+  carried nothing, and a full receiver refused more while the source held.
+- unmodded control (inside the PASS leg and again as its own FAIL leg): with no
+  package, `fluxnetworks:flux_plug` never arrives in the inventory and
+  `fluxnetworks:herculean_flux_storage` stays `minecraft:air`; the separate
+  control run then fails at `FAIL: the redstone was not consumed (8 left)` +
+  `EXIT:1`, because the bedrock press does nothing without the mod.
+- SELFTEST: `FAIL: SELFTEST flipped: the redstone survived a stone base, as it
+  should` + `EXIT:1`.
+
+The first separate control attempt ended `EXIT:3` with a socket connection
+error and no FAIL verdict; that log was harness fault, not evidence, and the leg
+was re-run to the FAIL + EXIT:1 above. The logs in `repin-11cd443/` end with the
+harness `EXIT:` lines (the slot runner's release line follows them). Copies of
+the three new legs also live in `ports/_shared/evidence/fluxnetworks-e2e/` as
+`e2e-11cd443-launcher.log`, `e2e-11cd443-selftest.log` and
+`e2e-11cd443-control.log`.
+
+### Gaps staying open verbatim after this recut
+
+Everything recorded above still stands, unchanged by the pin move: no configurator
+GUI, no wireless charging, no chunk loading, network security, statistics,
+connection rendering, waterlogging, breaking a device losing its FE/settings, the
+block blacklist, and the client colour/tint half. The two custom recipe types
+(`fluxnetworks:flux_storage_recipe`, 2 files, and
+`fluxnetworks:config_wipe_recipe`, 6 files) remain not ported and parked in
+`../_shared/evidence/fluxnetworks/outside/`; they are now expressible
+(`Registrar::register_recipe_type` + `add_recipe_serializer` at this pin, per the
+slice-2 coverage table) and are the next slice below, not a gap in the pin.
+
+### Changelog for 0.2.3
+
+> Re-cut to Horizon 11cd4438f756aa5ed1fb90802dfde0cf7a9e38be (mixins
+> e59da9094f0c2fdda6c627fe9eff22dec6a906f0 unchanged) from the retired 0a875da pin,
+> whose SDK assets now answer 404. Version 0.2.2 to 0.2.3, pin line only: no source,
+> content or behaviour change; src/runtime.rs is byte-identical
+> (8cbbdb78a139329d2a236f0c514ad7fbe0a2a054e21861e2e28fdd252a06fe4f in tree and in
+> package). Launcher-built game at 11cd443 passes the full in-game scenario:
+> creating-flux presses, all seven carried shaped recipes, and the wireless
+> network at 120000 FE/t with 16000000 FE conserved; unmodded control and
+> SELFTEST legs fail EXIT:1 as designed. Package 133608 B, sha256
+> 466356cea54596368b5b406ec51b96c7e4544b02942ef6e4f2cddbf9a429057d, check and fits
+> exit 0, verify-sdk-package 1/1.
+
+Skills: superpowers/using-superpowers, writing-plans, test-driven-development, systematic-debugging, verification-before-completion; BeautifulRust/rust-best-practices
+
+Package: `fluxnetworks.hmod`, **133,608 B**, sha256
+`466356cea54596368b5b406ec51b96c7e4544b02942ef6e4f2cddbf9a429057d`.
+
+## Next slice
+
+Register the two custom recipe types that are parked in
+`ports/_shared/evidence/fluxnetworks/outside/` (`fluxnetworks:flux_storage_recipe`,
+2 recipes, and `fluxnetworks:config_wipe_recipe`, 6 recipes) via
+`Registrar::register_recipe_type` + `add_recipe_serializer`, which the slice-2
+coverage table records as now expressible at this pin. This closes the last
+dead-data family: today herculean/gargantuan storage upgrades and the config-wipe
+recipes cannot be crafted at all. It fits the `machines` tier (recipe
+registration beside the existing shaped recipes, no GUI or renderer).
+In-game proof: in the launcher-built game, craft each storage upgrade from its
+parked JSON pattern (for example basic to herculean storage) with `ctl` clicks,
+assert the output slot id and count and that the ingredients were consumed; craft
+one config-wipe recipe and assert its declared output/intermediate result; unmodded
+control refuses both recipe types (ids unknown), and a wrong-pattern control leaves
+the result empty. TDD-red first: a runtime test pinning each parked recipe's
+result id/count and ingredient multiset read from the JSON, failing before the
+registrar glue exists.

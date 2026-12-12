@@ -54,7 +54,7 @@ export LC_ALL=C
 PORT=$(cd "$(dirname "$0")/.." && pwd)
 ROOT=$(cd "$PORT/../.." && pwd)
 SHARED=$(cd "$PORT/../_shared" && pwd)
-CTL=${CTL:-$SHARED/bin/horizon-1d63e0a5/horizon-ctl}   # pin-matched shared ctl
+CTL=${CTL:-$SHARED/bin/horizon-11cd443/horizon-ctl}   # pin-matched shared ctl
 GAME=${GAME:-}
 CONTROL_GAME=${CONTROL_GAME:-}
 RES=${RES:-${HORIZON_RES:-$ROOT/resources/26.3}}
@@ -85,7 +85,7 @@ rm -f "$SOCK"
 
 ctrl() { "$CTL" --socket "$SOCK" "$@"; }
 say() { ctrl chat "/$1" >/dev/null; }
-fail() { echo "FAIL: $*" >&2; ctrl logs --lines 120 >&2 || true; exit 1; }
+fail() { ctrl logs --lines 120 >&2 || true; echo "FAIL: $*" >&2; exit 1; }
 
 cleanup() {
     rc=$?
