@@ -1,0 +1,11 @@
+{
+  "category": "misc",
+  "ingredients": [
+    "fluxnetworks:gargantuan_flux_storage"
+  ],
+  "result": {
+    "count": 1,
+    "id": "fluxnetworks:gargantuan_flux_storage"
+  },
+  "type": "fluxnetworks:config_wipe_recipe"
+}

@@ -332,6 +332,193 @@ pub fn creation_particles(dust: i32) -> i32 {
     (created_dust(dust) >> 2).clamp(4, 64)
 }
 
+// ---- slice 3: storage upgrades and config wipes (the jar's two crafting kinds) ------------
+
+/// One cell of a storage-upgrade pattern, as the recipe file names it: nothing, one item id,
+/// or the members of a tag (the jar's glass panes are `c:glass_panes`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PatternCell {
+    /// Nothing in the cell.
+    Empty,
+    /// An item id.
+    Item(String),
+    /// An item tag, without its `#`.
+    Tagged(String),
+}
+
+impl PatternCell {
+    /// Reads an ingredient the way a recipe file writes it: `#tag` or a bare item id.
+    pub fn from_ingredient(written: &str) -> Result<Self, String> {
+        if let Some(tag) = written.strip_prefix('#') {
+            if tag.is_empty() {
+                return Err("an ingredient tag has no name".to_owned());
+            }
+            return Ok(Self::Tagged(tag.to_owned()));
+        }
+        if written.is_empty() {
+            return Err("an ingredient has no item".to_owned());
+        }
+        Ok(Self::Item(written.to_owned()))
+    }
+
+    /// Whether one grid cell (its item key, if any) satisfies this pattern cell. `K` is the
+    /// glue's item key; `key_of` resolves the ids a recipe may name and `in_tag` asks tag
+    /// membership, because a craft-time match takes no host.
+    fn satisfied_by<K: Copy + PartialEq>(
+        &self,
+        cell: Option<K>,
+        key_of: &dyn Fn(&str) -> Option<K>,
+        in_tag: &dyn Fn(&str, K) -> bool,
+    ) -> bool {
+        match self {
+            Self::Empty => cell.is_none(),
+            Self::Item(id) => cell == key_of(id),
+            Self::Tagged(tag) => cell.is_some_and(|key| in_tag(tag, key)),
+        }
+    }
+}
+
+/// A storage upgrade: the jar's shaped 3x3 (eight of the lower tier around two glass panes),
+/// making one of the next tier. Matching is exact — the pattern fills the grid, so there is
+/// no placement offset (upstream's `FluxStorageRecipe extends ShapedRecipe`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StorageUpgrade {
+    cells: [PatternCell; 9],
+    result: String,
+    count: u32,
+}
+
+impl StorageUpgrade {
+    /// A pattern, its result id and count (1..=99, as the crafting boundary requires).
+    pub fn new(cells: [PatternCell; 9], result: &str, count: u32) -> Result<Self, String> {
+        if result.is_empty() {
+            return Err("a storage upgrade needs a result".to_owned());
+        }
+        if !(1..=99).contains(&count) {
+            return Err(format!("a storage upgrade makes {count}, not 1..=99"));
+        }
+        Ok(Self {
+            cells,
+            result: result.to_owned(),
+            count,
+        })
+    }
+
+    /// The nine cells, row-major.
+    pub fn cells(&self) -> &[PatternCell; 9] {
+        &self.cells
+    }
+
+    /// The item the recipe makes.
+    pub fn result(&self) -> &str {
+        &self.result
+    }
+
+    /// How many it makes.
+    pub fn count(&self) -> u32 {
+        self.count
+    }
+
+    /// Whether this 3x3 grid (row-major item keys) is exactly the pattern.
+    pub fn matches<K: Copy + PartialEq>(
+        &self,
+        grid: &[Option<K>],
+        key_of: impl Fn(&str) -> Option<K>,
+        in_tag: impl Fn(&str, K) -> bool,
+    ) -> bool {
+        if grid.len() != 9 {
+            return false;
+        }
+        self.cells
+            .iter()
+            .zip(grid)
+            .all(|(cell, item)| cell.satisfied_by(*item, &key_of, &in_tag))
+    }
+}
+
+/// A config wipe: one device item in, the same item out with its saved configuration gone
+/// (upstream's `ConfigWipeRecipe extends ShapelessRecipe`, one ingredient in every file).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfigWipe {
+    ingredient: String,
+    result: String,
+    count: u32,
+}
+
+impl ConfigWipe {
+    /// The single ingredient item, the result id and count (1..=99).
+    pub fn new(ingredient: &str, result: &str, count: u32) -> Result<Self, String> {
+        if ingredient.is_empty() || result.is_empty() {
+            return Err("a config wipe names an ingredient and a result".to_owned());
+        }
+        if !(1..=99).contains(&count) {
+            return Err(format!("a config wipe makes {count}, not 1..=99"));
+        }
+        Ok(Self {
+            ingredient: ingredient.to_owned(),
+            result: result.to_owned(),
+            count,
+        })
+    }
+
+    /// The item the recipe takes.
+    pub fn ingredient(&self) -> &str {
+        &self.ingredient
+    }
+
+    /// The item the recipe makes.
+    pub fn result(&self) -> &str {
+        &self.result
+    }
+
+    /// How many it makes.
+    pub fn count(&self) -> u32 {
+        self.count
+    }
+
+    /// Whether the grid holds exactly the one ingredient and nothing else, anywhere.
+    pub fn matches<K: Copy + PartialEq>(
+        &self,
+        grid: &[Option<K>],
+        key_of: impl Fn(&str) -> Option<K>,
+    ) -> bool {
+        let want = key_of(&self.ingredient);
+        let mut seen = false;
+        for cell in grid {
+            match cell {
+                Some(key) if Some(*key) == want && !seen => seen = true,
+                None => {}
+                _ => return false,
+            }
+        }
+        seen
+    }
+}
+
+/// What a storage upgrade does with the inputs' stored energy: the sum over the stacks that
+/// carry it, or `None` when none does (upstream then leaves the result plain).
+pub fn summed_energy(values: &[Option<i64>]) -> Option<i64> {
+    values
+        .iter()
+        .flatten()
+        .fold(None, |acc: Option<i64>, value| {
+            Some(acc.unwrap_or(0).saturating_add(*value))
+        })
+}
+
+/// The first input carrying stored energy: upstream copies the device configuration from
+/// that stack (its filtered list's first), so this is both the sum's witness and the
+/// configuration's source.
+pub fn storage_config_source(values: &[Option<i64>]) -> Option<usize> {
+    values.iter().position(Option::is_some)
+}
+
+/// Whether a config wipe carries the input's stored energy onto the result: only when the
+/// input carries a device configuration, and only for a storage result (upstream).
+pub fn wipe_preserves_energy(has_config: bool, result_is_storage: bool) -> bool {
+    has_config && result_is_storage
+}
+
 /// `TransferHandler.setLimit`: never negative, never above the buffer.
 pub fn clamp_limit(limit: i32, capacity: i32) -> i32 {
     limit.clamp(0, capacity)
@@ -750,5 +937,151 @@ mod tests {
                 amount: HERCULEAN_TRANSFER
             }]
         );
+    }
+
+    // ---- slice 3: the two custom crafting kinds (storage upgrades, config wipes) ---------
+
+    /// The pattern the two jar upgrade files declare: eight of the lower tier around two
+    /// glass panes ("g g" middle row), from basic to herculean.
+    fn basic_to_herculean() -> StorageUpgrade {
+        let b = PatternCell::Item("fluxnetworks:basic_flux_storage".to_owned());
+        let g = PatternCell::Tagged("c:glass_panes".to_owned());
+        let e = PatternCell::Empty;
+        StorageUpgrade::new(
+            [
+                b.clone(),
+                b.clone(),
+                b.clone(),
+                g.clone(),
+                e,
+                g,
+                b.clone(),
+                b.clone(),
+                b,
+            ],
+            "fluxnetworks:herculean_flux_storage",
+            1,
+        )
+        .expect("the jar pattern is a valid upgrade")
+    }
+
+    const BASIC: &str = "fluxnetworks:basic_flux_storage";
+    const GLASS: &str = "minecraft:glass_pane";
+    const STONE: &str = "minecraft:stone";
+
+    /// In these tests the item key is the id itself, and the glass-pane tag holds the pane.
+    fn key_of(id: &str) -> Option<&'static str> {
+        match id {
+            BASIC => Some(BASIC),
+            GLASS => Some(GLASS),
+            STONE => Some(STONE),
+            _ => None,
+        }
+    }
+
+    fn in_glass_tag(tag: &str, key: &str) -> bool {
+        tag == "c:glass_panes" && key == GLASS
+    }
+
+    #[test]
+    fn an_ingredient_string_is_an_item_or_a_tag() {
+        assert_eq!(
+            PatternCell::from_ingredient("fluxnetworks:basic_flux_storage"),
+            Ok(PatternCell::Item(
+                "fluxnetworks:basic_flux_storage".to_owned()
+            ))
+        );
+        assert_eq!(
+            PatternCell::from_ingredient("#c:glass_panes"),
+            Ok(PatternCell::Tagged("c:glass_panes".to_owned()))
+        );
+        assert!(PatternCell::from_ingredient("").is_err());
+        assert!(PatternCell::from_ingredient("#").is_err());
+    }
+
+    #[test]
+    fn a_storage_upgrade_matches_only_its_exact_pattern() {
+        let upgrade = basic_to_herculean();
+        let grid: [Option<&str>; 9] = [
+            Some(BASIC),
+            Some(BASIC),
+            Some(BASIC),
+            Some(GLASS),
+            None,
+            Some(GLASS),
+            Some(BASIC),
+            Some(BASIC),
+            Some(BASIC),
+        ];
+        assert!(upgrade.matches(&grid, key_of, in_glass_tag));
+        // A stone where a glass pane belongs refuses the craft.
+        let mut wrong_glass = grid;
+        wrong_glass[3] = Some(STONE);
+        assert!(!upgrade.matches(&wrong_glass, key_of, in_glass_tag));
+        // Seven lower-tier storages are not eight.
+        let mut missing_one = grid;
+        missing_one[0] = None;
+        assert!(!upgrade.matches(&missing_one, key_of, in_glass_tag));
+        // The centre stays empty: a storage there is a different pattern.
+        let mut filled_centre = grid;
+        filled_centre[4] = Some(BASIC);
+        assert!(!upgrade.matches(&filled_centre, key_of, in_glass_tag));
+        // A short grid is not a 3x3 pattern at all.
+        assert!(!upgrade.matches(&grid[..8], key_of, in_glass_tag));
+    }
+
+    #[test]
+    fn an_upgrade_needs_a_named_result_and_a_sane_count() {
+        let cells = std::array::from_fn(|_| PatternCell::Empty);
+        assert!(StorageUpgrade::new(cells.clone(), "", 1).is_err());
+        assert!(StorageUpgrade::new(cells.clone(), "x:y", 0).is_err());
+        assert!(StorageUpgrade::new(cells, "x:y", 100).is_err());
+    }
+
+    #[test]
+    fn a_config_wipe_matches_one_device_item_anywhere() {
+        let wipe = ConfigWipe::new(BASIC, BASIC, 1).expect("a wipe names its item");
+        let mut grid: [Option<&str>; 9] = [None; 9];
+        assert!(!wipe.matches(&grid, key_of), "an empty grid crafts nothing");
+        grid[5] = Some(BASIC);
+        assert!(wipe.matches(&grid, key_of), "the one item, anywhere");
+        grid[0] = Some(BASIC);
+        assert!(!wipe.matches(&grid, key_of), "two items are not a wipe");
+        grid[0] = Some(STONE);
+        grid[5] = None;
+        assert!(!wipe.matches(&grid, key_of), "a stone is not the device");
+        assert!(
+            wipe.matches(&[None, None, Some(BASIC)], key_of),
+            "the one item matches in a smaller grid too"
+        );
+    }
+
+    /// Upstream sums `stored_energy` over the inputs that carry it: no carrier, no sum.
+    #[test]
+    fn summed_energy_sums_only_the_carriers() {
+        assert_eq!(summed_energy(&[None, None]), None);
+        assert_eq!(summed_energy(&[]), None);
+        assert_eq!(summed_energy(&[Some(5), None, Some(7)]), Some(12));
+        assert_eq!(
+            summed_energy(&[Some(i64::MAX), Some(1)]),
+            Some(i64::MAX),
+            "the sum saturates instead of wrapping"
+        );
+        assert_eq!(storage_config_source(&[None, Some(3), Some(4)]), Some(1));
+        assert_eq!(storage_config_source(&[None, None]), None);
+    }
+
+    #[test]
+    fn a_wipe_preserves_energy_only_for_a_configured_storage() {
+        assert!(wipe_preserves_energy(true, true));
+        assert!(
+            !wipe_preserves_energy(true, false),
+            "a plug keeps no energy"
+        );
+        assert!(
+            !wipe_preserves_energy(false, true),
+            "no configuration on the input, nothing to carry over"
+        );
+        assert!(!wipe_preserves_energy(false, false));
     }
 }

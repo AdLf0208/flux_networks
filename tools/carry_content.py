@@ -128,10 +128,15 @@ def loot_table(name: str, carried: dict) -> dict:
 
 
 def recipe(recipe: dict) -> dict | None:
-    """A 1.21.1 recipe in 26.3's shape, or None when it is a custom type."""
+    """A 1.21.1 recipe in 26.3's shape, or None when it is a custom type.
+
+    Slice 3 ports the two custom types as crafting serializers, so they carry
+    like the vanilla ones (their `type` is kept: it names the serializer).
+    """
     kind = recipe.get("type", "")
-    if kind.startswith(f"{NS}:"):
-        return None  # flux_storage_recipe / config_wipe_recipe: code recipes
+    custom = {f"{NS}:flux_storage_recipe", f"{NS}:config_wipe_recipe"}
+    if kind.startswith(f"{NS}:") and kind not in custom:
+        return None
     out = json.loads(json.dumps(recipe))
     for key, value in list(out.get("key", {}).items()):
         if isinstance(value, dict) and "item" in value:
@@ -141,6 +146,13 @@ def recipe(recipe: dict) -> dict | None:
     for key, value in list(out.get("key", {}).items()):
         if value in ITEM_SUBSTITUTIONS:
             out["key"][key] = ITEM_SUBSTITUTIONS[value]
+    for index, ingredient in enumerate(out.get("ingredients", [])):
+        if isinstance(ingredient, dict) and "item" in ingredient:
+            out["ingredients"][index] = ingredient["item"]
+        elif isinstance(ingredient, dict) and "tag" in ingredient:
+            out["ingredients"][index] = "#" + ingredient["tag"]
+        if out["ingredients"][index] in ITEM_SUBSTITUTIONS:
+            out["ingredients"][index] = ITEM_SUBSTITUTIONS[out["ingredients"][index]]
     out.pop("group", None)
     return out
 

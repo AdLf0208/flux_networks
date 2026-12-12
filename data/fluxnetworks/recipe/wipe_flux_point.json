@@ -1,0 +1,11 @@
+{
+  "category": "misc",
+  "ingredients": [
+    "fluxnetworks:flux_point"
+  ],
+  "result": {
+    "count": 1,
+    "id": "fluxnetworks:flux_point"
+  },
+  "type": "fluxnetworks:config_wipe_recipe"
+}

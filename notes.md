@@ -1057,21 +1057,158 @@ Skills: superpowers/using-superpowers, writing-plans, test-driven-development, s
 Package: `fluxnetworks.hmod`, **133,608 B**, sha256
 `466356cea54596368b5b406ec51b96c7e4544b02942ef6e4f2cddbf9a429057d`.
 
+## Slice 3 — the two custom crafting kinds: storage upgrades and config wipes (0.2.4)
+
+**Pin:** Horizon `11cd4438f756aa5ed1fb90802dfde0cf7a9e38be` + horizon-mixins
+`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`, `package_format` 6, `content_api` "0.2".
+**Version 0.2.4.** Class `content`, tier `machines`, licence MIT rank 0, unchanged.
+No publishing in this slice.
+
+### Gate first (census + pin surfaces, before any edit)
+
+Evidence: `ports/_shared/evidence/fluxnetworks/recipetypes/gate.md` and `jar-census.log`.
+
+- Jar census: the 8.0.0 jar carries 15 recipe files; the 8 custom-kind rows are the 2
+  `flux_storage_recipe` shaped upgrades (8x lower tier + 2x `c:glass_panes` -> next tier)
+  and the 6 `config_wipe_recipe` single-ingredient wipes (device item in, same item out).
+  The parked files in `../_shared/evidence/fluxnetworks/outside/` are byte-identical to
+  the jar rows (8/8).
+- Serializer semantics (upstream analysis at `ea8b6e0`, clean-room): both are ordinary
+  crafting recipes — the upgrade serializer wraps the shaped codec, the wipe serializer
+  wraps the shapeless codec; upstream registers only the two serializer ids, no separate
+  recipe type. Upgrade assemble sums `fluxnetworks:stored_energy` over inputs carrying it
+  and copies `fluxnetworks:device_config` from the first such input. Wipe assemble returns
+  a fresh stack (configuration gone) and, for a storage result only, carries the first
+  configured input's stored energy over. `enableFluxRecipe` does not gate either recipe.
+- Pin route correction (measured, supersedes the slice-2 note): `register_recipe_type` +
+  a read-only serializer cannot craft at this pin — the loader files a decoded recipe
+  under its registered type and only `minecraft:crafting` enters the crafting list, and
+  the read-only handler's match is always false (`blocked(crafting-under-custom-type)`
+  for that route). The crafting route is `register_crafting_recipe_serializer` under this
+  mod's own namespace (bare names are prefixed; foreign namespaces are refused), which is
+  how pocketstorage/refinedstorage/mekanismcovers ship their custom kinds at this pin.
+  The two component ids are registered via `component_types`, and the glass tag members
+  are cached in `tags_updated` because a craft-time match takes no host.
+
+### What changed
+
+| File | Change |
+|---|---|
+| `src/runtime.rs` | `PatternCell` (+ `from_ingredient`), `StorageUpgrade` (exact 3x3 match), `ConfigWipe` (one item anywhere), `summed_energy`, `storage_config_source`, `wipe_preserves_energy` — pure rules, 6 tests |
+| `src/lib.rs` | `StorageKind`/`WipeKind` (`CraftingRecipeKind`), jar-shaped decoders (object and string ingredient forms), `component_types` for the two component ids, `tags_updated` tag cache, both registrations in `register` — 3 glue tests |
+| `data/fluxnetworks/recipe/` | the 8 parked rows carried (15 recipe files in all), glass panes narrowed to `minecraft:glass_pane` as the package already does |
+| `tools/carry_content.py` | the two custom types carry through the pipeline instead of parking in `outside/` |
+| `tools/recipe_types_check.py` | new: crafts all 8 in a real crafting table (below) |
+| `tools/e2e.sh` | the recipetypes phase after the shaped recipes; the unmodded control also asserts the herculean item is unknown |
+| `horizon-mod.toml`, `Cargo.toml` | 0.2.3 -> **0.2.4** |
+
+### TDD and ladder
+
+Baseline before edits: **37 passed**. Runtime red first (26 compile errors, missing
+types; `runtime-red.log`), then green **43 passed**. Glue red (missing decoders/kinds;
+`glue-red.log`), then green **46 passed** (`glue-test.log`). Clippy `-D warnings` clean
+and `cargo fmt` clean (`clippy-fmt.log`, `fmt.log`). Package built twice byte-identical:
+**148,117 B**, sha256 `bf57083efe877ddefa127309a116573ef136355406eb22f8bb04d78953963d0b`,
+135 entries, no packed `Cargo.lock`; `check` and `fits` exit 0 (`check-fits.log`);
+`verify-sdk-package.py` 1/1. `src/runtime.rs` in the package is byte-identical to the tree
+(`41a7fa0b4508753e4469e77b1366e6a72e103aee92f3a2d48ce093106961307c` both).
+Carry `--check` shows only the 7 known loot-table DIFFs (`carry-check.log`), as at 0.2.3.
+Build routing: an unset-`BUILD_LOCAL` test forward failed (`cd: ports/fluxnetworks: No
+such file or directory` on the far box, recorded in `baseline-test.log`), and e2e runs the
+launcher export that exists only on this box, so cargo/e2e steps ran `BUILD_LOCAL=1` with
+that measured reason; two launcher builds also waited out another agent's native build.
+
+### In-game proof (launcher-built game, native-11cd443-c60c4140d7a7, 15 s compile)
+
+Evidence `ports/_shared/evidence/fluxnetworks/recipetypes/` (copies in
+`ports/_shared/evidence/fluxnetworks-e2e/e2e-recipetypes-*.log`):
+
+| Leg | Result |
+|---|---|
+| modded game | **PASS + EXIT:0** (`e2e-launcher.log`) |
+| unmodded control (`GAME=$CONTROL_GAME`) | **FAIL + EXIT:1** at the bedrock press (`e2e-launcher-control.log`); its preamble also asserts no flux_plug/herculean item and the block stays air |
+| `SELFTEST=1` | **FAIL + EXIT:1** (`e2e-launcher-selftest.log`) |
+
+Verbatim from the PASS leg:
+
+```
+herculean_flux_storage -> {"count": 1, "item": "fluxnetworks:herculean_flux_storage", "slot": 200}
+gargantuan_flux_storage -> {"count": 1, "item": "fluxnetworks:gargantuan_flux_storage", "slot": 200}
+wipe_basic_flux_storage -> {"count": 1, "item": "fluxnetworks:basic_flux_storage", "slot": 200} (inventory after placing: 0)
+wipe_flux_plug -> {"count": 1, "item": "fluxnetworks:flux_plug", "slot": 200} (inventory after placing: 0)
+herculean_flux_storage with stone panes (control) -> null
+herculean_flux_storage with a filled centre (control) -> null
+wipe_flux_plug with a dirt (control) -> null
+wipe_flux_plug with two items (control) -> null
+RECIPETYPES: 2 storage upgrades and 6 config wipes crafted with their declared ids and counts, ingredients consumed, and four wrong patterns left empty
+```
+
+Each upgrade asserts the result id/count in slot 200, the crafted stack in the inventory,
+and exact consumption (8x lower tier, 2x glass pane). Each wipe asserts the placed item
+leaves the inventory (0 after placing), the result slot names the same id x1, and taking
+it returns exactly 1 with the grid empty. The transfer legs are green in the same run
+(`source: -720000 FE in 6 ticks; receiver: +960000 FE in 8 ticks; network holds 16000000 FE`).
+The SELFTEST leg still flips at the slice-2 stone-base assertion (earlier in the script);
+the recipetypes script's own flip is standalone-capable but not reached on that leg, and
+the four wrong-pattern controls above are its in-script counterfactual. One harness
+correction along the way: a lone stone as the wrong wipe ingredient crafts vanilla's
+stone button, so the control uses dirt (first PASS attempt recorded in the session log).
+
+### Coverage (supersedes the slice-2 rows for these two families)
+
+| Family (the jar's) | State | Where |
+|---|---|---|
+| `flux_storage_recipe` basic -> herculean | **tested** | e2e recipetypes phase, declared result x1, 8 basic + 2 glass consumed |
+| `flux_storage_recipe` herculean -> gargantuan | **tested** | same |
+| storage upgrade wrong patterns (stone panes, filled centre) | **tested** | both controls `null` |
+| `config_wipe_recipe` x6 (plug, point, controller, 3 storages) | **tested** | placed item leaves inventory, same id x1 in result and back in inventory, grid empty |
+| config wipe wrong patterns (dirt, two items) | **tested** | both controls `null` |
+| stored-energy sum / device-config copy / wipe energy preserve | **unit-tested, not observed in game** | pure rules + patch helpers in `cargo test` (46); no stack in this port carries those components (gap 7 below), and this harness has no component give/readback leg, so the in-game component assertion is `blocked(ctl-component-readback)` |
+
+### Deviations
+
+1. **Registration route**: crafting serializers named `flux_storage_recipe` /
+   `config_wipe_recipe`, not `register_recipe_type` + read-only serializer (which cannot
+   craft at this pin; measured in the gate). Upstream likewise registers only serializer
+   ids. `recipes_of_type` does not list these files under a custom type; they sync as
+   `minecraft:crafting` kinds, as pocketstorage's upgrade does.
+2. **Glass panes**: the shipped files name `minecraft:glass_pane` (the package's existing
+   substitution for `#c:glass_panes`); the decoder still accepts tag ingredients and the
+   match answers the merged `c:glass_panes` members plus the vanilla pane.
+3. **Components registered, still never written by gameplay**: `component_types` now
+   registers `stored_energy`/`device_config` so the assemble rules can carry them, but
+   nothing in this port attaches them to a stack (breaking a device still loses FE and
+   settings — gap 7, now the likelier next slice since the ids exist).
+4. No JEI page for either kind (client half, out of tier, as before).
+
+### Changelog for 0.2.4
+
+> The two custom crafting kinds are ported: flux_storage_recipe (basic to herculean and
+> herculean to gargantuan storage, eight of the lower tier around two glass panes) and
+> config_wipe_recipe (one device item in, the same item out with its configuration wiped,
+> storages keeping their stored energy). Both register as crafting serializers under this
+> mod's namespace at pin 11cd443; the stored-energy sum, device-config copy and
+> wipe-preserves-energy rules are implemented and unit-tested, and all eight recipes
+> craft in game with declared results, exact ingredient consumption and wrong-pattern
+> controls. Package 148117 B, sha256
+> bf57083efe877ddefa127309a116573ef136355406eb22f8bb04d78953963d0b, check and fits exit 0,
+> verify-sdk-package 1/1.
+
+Skills: superpowers/using-superpowers, writing-plans, test-driven-development, verification-before-completion; BeautifulRust/rust-best-practices, rust-port
+
+Package: `fluxnetworks.hmod`, **148,117 B**, sha256
+`bf57083efe877ddefa127309a116573ef136355406eb22f8bb04d78953963d0b`.
+
 ## Next slice
 
-Register the two custom recipe types that are parked in
-`ports/_shared/evidence/fluxnetworks/outside/` (`fluxnetworks:flux_storage_recipe`,
-2 recipes, and `fluxnetworks:config_wipe_recipe`, 6 recipes) via
-`Registrar::register_recipe_type` + `add_recipe_serializer`, which the slice-2
-coverage table records as now expressible at this pin. This closes the last
-dead-data family: today herculean/gargantuan storage upgrades and the config-wipe
-recipes cannot be crafted at all. It fits the `machines` tier (recipe
-registration beside the existing shaped recipes, no GUI or renderer).
-In-game proof: in the launcher-built game, craft each storage upgrade from its
-parked JSON pattern (for example basic to herculean storage) with `ctl` clicks,
-assert the output slot id and count and that the ingredients were consumed; craft
-one config-wipe recipe and assert its declared output/intermediate result; unmodded
-control refuses both recipe types (ids unknown), and a wrong-pattern control leaves
-the result empty. TDD-red first: a runtime test pinning each parked recipe's
-result id/count and ingredient multiset read from the JSON, failing before the
-registrar glue exists.
+Breaking a device should keep its energy and settings (gap 7): the two component ids are
+now registered, so the loot tables' dropped `copy_components` can be revisited through
+`block_drops` + `minecraft:block_entity_data` (the route ARCHITECTURE.md records for
+rftoolsutility). It fits the `machines` tier (block drops beside the existing device
+block entities) and closes the last consumer of the components slice 3 registered.
+In-game proof: place a herculean storage, load it (energy command) and join it to a
+network, break it, assert the dropped stack carries the stored energy (read back through
+the placed successor: place the drop, `/fluxnetworks info` reads the same FE and network
+id), and assert an empty device drops plain. TDD-red first: a runtime test pinning the
+carry rule (energy clamped to the tier capacity, network/priority/limit preserved) before
+the drops glue exists.

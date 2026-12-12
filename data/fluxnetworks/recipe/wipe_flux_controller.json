@@ -1,0 +1,11 @@
+{
+  "category": "misc",
+  "ingredients": [
+    "fluxnetworks:flux_controller"
+  ],
+  "result": {
+    "count": 1,
+    "id": "fluxnetworks:flux_controller"
+  },
+  "type": "fluxnetworks:config_wipe_recipe"
+}

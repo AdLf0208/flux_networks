@@ -127,6 +127,10 @@ control_leg() {
     ctrl wait 4 >/dev/null
     ctrl inventory | jq -e '[.hotbar[], .main[] | select(.item == "fluxnetworks:flux_plug")] | length == 0' >/dev/null \
         || fail "the control game has the flux_plug item, so the package is not what provided it"
+    ctrl command "item replace entity @s hotbar.1 with fluxnetworks:herculean_flux_storage 1" >/dev/null || true
+    ctrl wait 4 >/dev/null
+    ctrl inventory | jq -e '[.hotbar[], .main[] | select(.item == "fluxnetworks:herculean_flux_storage")] | length == 0' >/dev/null \
+        || fail "the control game has the herculean_flux_storage item, so the package is not what provided it"
     ctrl command "setblock 0 100 0 fluxnetworks:herculean_flux_storage" >/dev/null || true
     ctrl wait 4 >/dev/null
     local name
@@ -394,6 +398,10 @@ place 17 100 10 minecraft:crafting_table
 python3 "$PORT/tools/craft_check.py" "$SOCK" "$CTL" 17 100 10 "$PORT" \
     || fail "a carried recipe did not craft (see the rows above)"
 
+echo "== the two custom recipe kinds (storage upgrades, config wipes), in a real crafting table =="
+python3 "$PORT/tools/recipe_types_check.py" "$SOCK" "$CTL" 17 100 10 "$PORT" \
+    || fail "a custom-kind recipe did not craft (see the rows above)"
+
 echo "== place the source, the plug, the point and the receiver =="
 place 0 100 0 fluxnetworks:herculean_flux_storage
 place 1 100 0 fluxnetworks:flux_plug
@@ -516,4 +524,4 @@ echo "  source: $full_source -> $after_full_source"
 [ "$(energy_of "$after_full_source")" = "$(energy_of "$full_source")" ] \
     || fail "the source drained into a network with nothing to fill: $after_full_source"
 
-echo "PASS: redstone between bedrock or a flux block and obsidian becomes flux dust on a left-click (a stone base is refused, an empty press does nothing, 576 redstone gives 512 dust and leaves a stack), all seven carried shaped recipes craft with their declared id and count and consume their ingredients (two wrong patterns stay empty), an unlinked network moved nothing; joined, the plug drained the source at 120,000 FE/t, the network carried it two blocks to the point, the point filled the receiver, FE was conserved, a point on another network carried nothing, and a full receiver refused more"
+echo "PASS: redstone between bedrock or a flux block and obsidian becomes flux dust on a left-click (a stone base is refused, an empty press does nothing, 576 redstone gives 512 dust and leaves a stack), all seven carried shaped recipes craft with their declared id and count and consume their ingredients (two wrong patterns stay empty), the two storage upgrades and six config wipes craft with their declared ids and counts and consume their ingredients (four wrong patterns stay empty), an unlinked network moved nothing; joined, the plug drained the source at 120,000 FE/t, the network carried it two blocks to the point, the point filled the receiver, FE was conserved, a point on another network carried nothing, and a full receiver refused more"

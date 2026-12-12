@@ -28,18 +28,20 @@ use std::sync::{Mutex, OnceLock};
 use mod_api::{
     self, BlockEntityEvent, BlockEntityPart, BlockEntityTickEvent, BlockEntityTickReply,
     BlockEntityTicksEvent, BlockKey, BlockPart, BlockState, BlockUpdateFlags, Command,
-    CommandArgumentValue, CommandInvocation, Compound, Direction, ENERGY, Flow, Hooks, Host,
-    HostBlockStates, HostSide, HostTransaction, ItemKey, ItemStack, LeftClickBlockEvent, LevelRef,
+    CommandArgumentValue, CommandInvocation, ComponentTypesEvent, Compound, CraftingGrid,
+    CraftingRecipeCodec, CraftingRecipeKind, Direction, ENERGY, Flow, Hooks, Host, HostBlockStates,
+    HostSide, HostTransaction, Identifier, ItemKey, ItemStack, LeftClickBlockEvent, LevelRef,
     LevelSide, LevelTickPostEvent, ModEnergyBuffer, ParticleKey, ParticleOptions, RandomSource,
     RegisterCommandsEvent, Registrar, RegistrationContext, RunModCommandEvent, ServerHost,
-    SoundSource, Tag, Text, WorldLifecycleEvent, move_energy,
+    SoundSource, Tag, TagsUpdatedEvent, Text, WorldLifecycleEvent, move_energy,
 };
 
 use crate::runtime::{
-    BASIC_CAPACITY, BASIC_TRANSFER, DEFAULT_LIMIT, Device, DeviceKind, GARGANTUAN_CAPACITY,
-    GARGANTUAN_TRANSFER, GapAfter, HERCULEAN_CAPACITY, HERCULEAN_TRANSFER, INVALID_NETWORK,
-    clamp_priority, comparator_strength, created_dust, creation_particles, gap_after, plan_cycle,
-    plug_pull, point_push, pull_cap,
+    BASIC_CAPACITY, BASIC_TRANSFER, ConfigWipe, DEFAULT_LIMIT, Device, DeviceKind,
+    GARGANTUAN_CAPACITY, GARGANTUAN_TRANSFER, GapAfter, HERCULEAN_CAPACITY, HERCULEAN_TRANSFER,
+    INVALID_NETWORK, PatternCell, StorageUpgrade, clamp_priority, comparator_strength,
+    created_dust, creation_particles, gap_after, plan_cycle, plug_pull, point_push, pull_cap,
+    storage_config_source, summed_energy, wipe_preserves_energy,
 };
 
 /// The five devices (`RegistryBlocks` in the jar): a plug, a point and the three storages.
@@ -127,6 +129,520 @@ fn buffer_of(block: &str) -> Option<ModEnergyBuffer> {
         insert_faces: [true; 6],
         extract_faces: [true; 6],
     })
+}
+
+// ---- slice 3: the jar's two custom crafting kinds -----------------------------------------
+//
+// Upstream registers two recipe serializers (no RecipeType): `flux_storage_recipe` wraps the
+// shaped codec and `config_wipe_recipe` the shapeless one, and both ride the ordinary
+// crafting grid. At this pin that is `register_crafting_recipe_serializer` under this mod's
+// own namespace (the measured read-only route is recorded in notes.md): the loader dispatches
+// on the file's `type`, which is the serializer name. Matching and assembly are the runtime's
+// rules; this glue only decodes files, resolves item keys once at registration, and moves
+// the two components upstream's assemble steps name.
+
+/// The serializer name upstream's upgrade files carry as their `type`.
+const STORAGE_KIND: &str = "flux_storage_recipe";
+/// The serializer name upstream's wipe files carry as their `type`.
+const WIPE_KIND: &str = "config_wipe_recipe";
+/// `FluxDataComponents.STORED_ENERGY`: the FE a storage item carries.
+const STORED_ENERGY_COMPONENT: &str = "fluxnetworks:stored_energy";
+/// `FluxDataComponents.FLUX_CONFIG`: a device item's saved configuration.
+const DEVICE_CONFIG_COMPONENT: &str = "fluxnetworks:device_config";
+/// The jar's glass ingredient tag (NeoForge's common tag), narrowed in the shipped files to
+/// the vanilla pane, as `basic_flux_storage` already does; the tag cache still answers it.
+const GLASS_PANE_TAG: &str = "c:glass_panes";
+const GLASS_PANE: &str = "minecraft:glass_pane";
+
+/// Every item id the eight recipe files may name, resolved to keys at registration: a cell
+/// naming anything else refuses the recipe at load (a craft-time match takes no host).
+const RECIPE_ITEMS: [&str; 7] = [
+    BASIC_STORAGE,
+    HERCULEAN_STORAGE,
+    GARGANTUAN_STORAGE,
+    PLUG,
+    POINT,
+    CONTROLLER,
+    GLASS_PANE,
+];
+
+/// The members of [`GLASS_PANE_TAG`] (and vanilla's own glass-pane tag), as the last tag load
+/// published them, for the host-free match.
+static RECIPE_TAG_MEMBERS: std::sync::RwLock<Vec<(&'static str, Vec<ItemKey>)>> =
+    std::sync::RwLock::new(Vec::new());
+
+/// Re-reads the glass-pane tags from the game's merged tags.
+fn refresh_recipe_tags(host: &dyn Host) {
+    let mut loaded = Vec::with_capacity(2);
+    for tag in [GLASS_PANE_TAG, "minecraft:glass_panes"] {
+        let Some(id) = Identifier::parse(tag).ok() else {
+            continue;
+        };
+        let Some(key) = host.tags().key(&id) else {
+            continue;
+        };
+        let Some(members) = host.tags().items(key) else {
+            continue;
+        };
+        loaded.push((tag, members));
+    }
+    *RECIPE_TAG_MEMBERS
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = loaded;
+}
+
+/// Whether `key` is in `tag` as the last tag load published it — or is the vanilla glass
+/// pane, which the jar's tag names and no tag load here may carry.
+fn in_recipe_tag(tag: &str, key: ItemKey, keys: &RecipeKeys) -> bool {
+    if tag == GLASS_PANE_TAG && keys.key(GLASS_PANE) == Some(key) {
+        return true;
+    }
+    RECIPE_TAG_MEMBERS
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .any(|(name, members)| *name == tag && members.contains(&key))
+}
+
+/// The item keys the recipe kinds may name, resolved once in `register`.
+#[derive(Clone)]
+struct RecipeKeys {
+    keys: Vec<(&'static str, ItemKey)>,
+}
+
+impl RecipeKeys {
+    /// The key of one of the ids a recipe may name.
+    fn key(&self, id: &str) -> Option<ItemKey> {
+        self.keys
+            .iter()
+            .find(|(name, _)| *name == id)
+            .map(|(_, key)| *key)
+    }
+}
+
+/// The stored energy in a component patch, long or int; anything else is no energy.
+fn energy_in(patch: &Compound) -> Option<i64> {
+    match patch.get(&STORED_ENERGY_COMPONENT.into()) {
+        Some(Tag::Long(value)) => Some(*value),
+        Some(Tag::Int(value)) => Some(i64::from(*value)),
+        _ => None,
+    }
+}
+
+/// Whether a patch carries a value for `id` (a removal marker is not a value).
+fn patch_has(patch: &Compound, id: &str) -> bool {
+    patch.get(&id.into()).is_some() && patch.get(&format!("!{id}").as_str().into()).is_none()
+}
+
+/// The stored energy a stack carries, if any.
+fn stack_energy(stack: &ItemStack) -> Option<i64> {
+    stack
+        .components()
+        .and_then(|patch| energy_in(patch.as_nbt()))
+}
+
+/// Whether a stack carries a device configuration.
+fn has_device_config(stack: &ItemStack) -> bool {
+    stack
+        .components()
+        .is_some_and(|patch| patch_has(patch.as_nbt(), DEVICE_CONFIG_COMPONENT))
+}
+
+/// Writes the stored energy onto a fresh result stack, keeping any other overrides.
+fn write_stack_energy(stack: &mut ItemStack, total: i64) -> bool {
+    let mut patch = stack
+        .components()
+        .map(|components| components.as_nbt().clone())
+        .unwrap_or_default();
+    patch.insert(STORED_ENERGY_COMPONENT.into(), Tag::Long(total));
+    stack.set_components(patch).is_ok()
+}
+
+/// One cell of a decoded upgrade, as it crosses the API boundary: plain data, so the value
+/// encodes as a `Wire` value and not a game type.
+#[derive(Clone, Debug, PartialEq, Eq, mod_api::Wire)]
+enum RecipeCell {
+    Empty,
+    /// An item id.
+    Stack(String),
+    /// An item tag, without its `#`.
+    Tagged(String),
+}
+
+impl From<&PatternCell> for RecipeCell {
+    fn from(cell: &PatternCell) -> Self {
+        match cell {
+            PatternCell::Empty => Self::Empty,
+            PatternCell::Item(id) => Self::Stack(id.clone()),
+            PatternCell::Tagged(tag) => Self::Tagged(tag.clone()),
+        }
+    }
+}
+
+impl From<&RecipeCell> for PatternCell {
+    fn from(cell: &RecipeCell) -> Self {
+        match cell {
+            RecipeCell::Empty => Self::Empty,
+            RecipeCell::Stack(id) => Self::Item(id.clone()),
+            RecipeCell::Tagged(tag) => Self::Tagged(tag.clone()),
+        }
+    }
+}
+
+/// A decoded storage upgrade as it crosses the API boundary.
+#[derive(Clone, Debug, PartialEq, Eq, mod_api::Wire)]
+struct StorageValue {
+    cells: Vec<RecipeCell>,
+    result: String,
+    count: u32,
+}
+
+impl StorageValue {
+    /// The wire value of a decoded recipe.
+    fn of(upgrade: &StorageUpgrade) -> Self {
+        Self {
+            cells: upgrade.cells().iter().map(RecipeCell::from).collect(),
+            result: upgrade.result().to_owned(),
+            count: upgrade.count(),
+        }
+    }
+
+    /// The pure recipe this value carries, or `None` when it is malformed (which the decoder
+    /// refuses, so this only happens to a hand-made value).
+    fn upgrade(&self) -> Option<StorageUpgrade> {
+        let cells = self
+            .cells
+            .iter()
+            .map(PatternCell::from)
+            .collect::<Vec<_>>()
+            .try_into()
+            .ok()?;
+        StorageUpgrade::new(cells, &self.result, self.count).ok()
+    }
+}
+
+/// A decoded config wipe as it crosses the API boundary.
+#[derive(Clone, Debug, PartialEq, Eq, mod_api::Wire)]
+struct WipeValue {
+    ingredient: String,
+    result: String,
+    count: u32,
+}
+
+impl WipeValue {
+    /// The wire value of a decoded recipe.
+    fn of(wipe: &ConfigWipe) -> Self {
+        Self {
+            ingredient: wipe.ingredient().to_owned(),
+            result: wipe.result().to_owned(),
+            count: wipe.count(),
+        }
+    }
+
+    /// The pure recipe this value carries.
+    fn wipe(&self) -> Option<ConfigWipe> {
+        ConfigWipe::new(&self.ingredient, &self.result, self.count).ok()
+    }
+}
+
+/// The ingredient a recipe file names, as a string: a bare item id, `#tag`, or the object
+/// forms `{"item": …}` / `{"tag": …}` the jar writes.
+fn ingredient_string(value: &mod_api::serde_json::Value) -> Result<String, String> {
+    use mod_api::serde_json::Value;
+    match value {
+        Value::String(written) => Ok(written.clone()),
+        Value::Object(object) => {
+            if let Some(item) = object.get("item").and_then(Value::as_str) {
+                Ok(item.to_owned())
+            } else if let Some(tag) = object.get("tag").and_then(Value::as_str) {
+                Ok(format!("#{tag}"))
+            } else {
+                Err("an ingredient names neither an item nor a tag".to_owned())
+            }
+        }
+        _ => Err("an ingredient is an item id, a #tag or an object".to_owned()),
+    }
+}
+
+/// A recipe file's result: its id and count (1 when the file omits it).
+fn result_of(value: &mod_api::serde_json::Value) -> Result<(String, u32), String> {
+    use mod_api::serde_json::Value;
+    let result = value.get("result").ok_or("a recipe needs a result")?;
+    let id = result
+        .get("id")
+        .and_then(Value::as_str)
+        .ok_or("a result needs an id")?
+        .to_owned();
+    let count = result.get("count").and_then(Value::as_u64).unwrap_or(1);
+    let count = u32::try_from(count).map_err(|_| "a result count is too large".to_owned())?;
+    Ok((id, count))
+}
+
+/// Reads a `flux_storage_recipe` file: the jar's shaped pattern, with 26.3's ingredients.
+/// The engine hands this the object with its `type` removed, so an absent type is accepted
+/// and a wrong one refused.
+fn decode_storage_recipe(json: &str) -> Result<StorageValue, String> {
+    use mod_api::serde_json::Value;
+    let value: Value = mod_api::serde_json::from_str(json).map_err(|error| error.to_string())?;
+    if let Some(kind) = value.get("type").and_then(Value::as_str)
+        && kind != format!("fluxnetworks:{STORAGE_KIND}")
+    {
+        return Err(format!("{kind} is not a flux storage upgrade"));
+    }
+    let rows = value
+        .get("pattern")
+        .and_then(Value::as_array)
+        .ok_or("a storage upgrade needs a pattern")?;
+    if rows.len() != 3 {
+        return Err(format!(
+            "a storage upgrade pattern is 3 rows, not {}",
+            rows.len()
+        ));
+    }
+    let key = value
+        .get("key")
+        .and_then(Value::as_object)
+        .ok_or("a storage upgrade needs a key")?;
+    let mut cells = Vec::with_capacity(9);
+    for row in rows {
+        let row = row.as_str().ok_or("a pattern row is a string")?;
+        if row.chars().count() != 3 {
+            return Err(format!("a pattern row is 3 letters, not {row:?}"));
+        }
+        for letter in row.chars() {
+            if letter == ' ' {
+                cells.push(PatternCell::Empty);
+                continue;
+            }
+            let written = key
+                .get(&letter.to_string())
+                .ok_or_else(|| format!("the pattern names '{letter}', the key does not"))?;
+            cells.push(PatternCell::from_ingredient(&ingredient_string(written)?)?);
+        }
+    }
+    let cells: [PatternCell; 9] = cells
+        .try_into()
+        .map_err(|_| "an upgrade pattern is 3x3".to_owned())?;
+    let (result, count) = result_of(&value)?;
+    let upgrade = StorageUpgrade::new(cells, &result, count)?;
+    Ok(StorageValue::of(&upgrade))
+}
+
+/// Reads a `config_wipe_recipe` file: one ingredient item and its result. The engine hands
+/// this the object with its `type` removed, so an absent type is accepted.
+fn decode_wipe_recipe(json: &str) -> Result<WipeValue, String> {
+    use mod_api::serde_json::Value;
+    let value: Value = mod_api::serde_json::from_str(json).map_err(|error| error.to_string())?;
+    if let Some(kind) = value.get("type").and_then(Value::as_str)
+        && kind != format!("fluxnetworks:{WIPE_KIND}")
+    {
+        return Err(format!("{kind} is not a config wipe"));
+    }
+    let ingredients = value
+        .get("ingredients")
+        .and_then(Value::as_array)
+        .ok_or("a config wipe needs ingredients")?;
+    if ingredients.len() != 1 {
+        return Err(format!(
+            "a config wipe takes one ingredient, not {}",
+            ingredients.len()
+        ));
+    }
+    let ingredient = ingredient_string(&ingredients[0])?;
+    if ingredient.starts_with('#') {
+        return Err("a config wipe takes one item, not a tag".to_owned());
+    }
+    let (result, count) = result_of(&value)?;
+    let wipe = ConfigWipe::new(&ingredient, &result, count)?;
+    Ok(WipeValue::of(&wipe))
+}
+
+/// Writes a decoded upgrade back as a recipe file (the value the game syncs to clients):
+/// pattern letters assigned per distinct cell, in first-seen order.
+fn write_storage(upgrade: &StorageUpgrade) -> String {
+    let mut letters: Vec<(PatternCell, char)> = Vec::new();
+    let mut rows = Vec::with_capacity(3);
+    for row in upgrade.cells().chunks(3) {
+        let mut line = String::with_capacity(3);
+        for cell in row {
+            match cell {
+                PatternCell::Empty => line.push(' '),
+                occupied => {
+                    let letter = match letters.iter().find(|(known, _)| known == occupied) {
+                        Some((_, letter)) => *letter,
+                        None => {
+                            let letter = (b'a' + letters.len() as u8) as char;
+                            letters.push((occupied.clone(), letter));
+                            letter
+                        }
+                    };
+                    line.push(letter);
+                }
+            }
+        }
+        rows.push(line);
+    }
+    let mut key = String::new();
+    for (cell, letter) in &letters {
+        let written = match cell {
+            PatternCell::Item(id) => format!(r#"{{"item":"{id}"}}"#),
+            PatternCell::Tagged(tag) => format!(r#"{{"tag":"{tag}"}}"#),
+            PatternCell::Empty => unreachable!("empty cells take no letter"),
+        };
+        if !key.is_empty() {
+            key.push(',');
+        }
+        key.push_str(&format!(r#""{letter}":{written}"#));
+    }
+    let pattern = rows
+        .iter()
+        .map(|row| format!(r#""{row}""#))
+        .collect::<Vec<_>>()
+        .join(",");
+    format!(
+        r#"{{"pattern":[{pattern}],"key":{{{key}}},"result":{{"id":"{}","count":{}}}}}"#,
+        upgrade.result(),
+        upgrade.count()
+    )
+}
+
+/// Writes a decoded wipe back as a recipe file.
+fn write_wipe(wipe: &ConfigWipe) -> String {
+    format!(
+        r#"{{"ingredients":[{{"item":"{}"}}],"result":{{"id":"{}","count":{}}}}}"#,
+        wipe.ingredient(),
+        wipe.result(),
+        wipe.count()
+    )
+}
+
+/// The registered `flux_storage_recipe` kind, with the item keys it may name.
+struct StorageKind {
+    keys: RecipeKeys,
+}
+
+impl CraftingRecipeKind for StorageKind {
+    type Value = StorageValue;
+
+    fn codec(&self) -> Option<CraftingRecipeCodec<Self::Value>> {
+        Some(CraftingRecipeCodec::wire())
+    }
+
+    fn decode(&self, json: &str) -> Result<Self::Value, String> {
+        decode_storage_recipe(json)
+    }
+
+    fn write(&self, value: &Self::Value) -> Result<String, String> {
+        let upgrade = value
+            .upgrade()
+            .ok_or("the upgrade value is not a recipe".to_owned())?;
+        Ok(write_storage(&upgrade))
+    }
+
+    fn matches(&self, value: &Self::Value, grid: CraftingGrid) -> bool {
+        if (grid.width, grid.height) != (3, 3) || grid.cells.len() != 9 {
+            return false;
+        }
+        let Some(upgrade) = value.upgrade() else {
+            return false;
+        };
+        let keys: Vec<Option<ItemKey>> = grid
+            .cells
+            .iter()
+            .map(|cell| cell.as_ref().map(ItemStack::item))
+            .collect();
+        upgrade.matches(
+            &keys,
+            |id| self.keys.key(id),
+            |tag, key| in_recipe_tag(tag, key, &self.keys),
+        )
+    }
+
+    fn assemble(&self, value: &Self::Value, grid: CraftingGrid) -> Option<ItemStack> {
+        if (grid.width, grid.height) != (3, 3) {
+            return None;
+        }
+        let upgrade = value.upgrade()?;
+        let mut out = ItemStack::new(self.keys.key(upgrade.result())?, upgrade.count())?;
+        // Upstream sums the stored energy of every input that carries it onto the result,
+        // and copies the device configuration from the first such input.
+        let energies: Vec<Option<i64>> = grid
+            .cells
+            .iter()
+            .map(|cell| cell.as_ref().and_then(stack_energy))
+            .collect();
+        if let Some(total) = summed_energy(&energies)
+            && !write_stack_energy(&mut out, total)
+        {
+            return None;
+        }
+        if let Some(source) = storage_config_source(&energies)
+            && let Some(stack) = &grid.cells[source]
+        {
+            out.copy_component_from(stack, DEVICE_CONFIG_COMPONENT);
+        }
+        Some(out)
+    }
+}
+
+/// The registered `config_wipe_recipe` kind, with the item keys it may name.
+struct WipeKind {
+    keys: RecipeKeys,
+}
+
+impl CraftingRecipeKind for WipeKind {
+    type Value = WipeValue;
+
+    fn codec(&self) -> Option<CraftingRecipeCodec<Self::Value>> {
+        Some(CraftingRecipeCodec::wire())
+    }
+
+    fn decode(&self, json: &str) -> Result<Self::Value, String> {
+        decode_wipe_recipe(json)
+    }
+
+    fn write(&self, value: &Self::Value) -> Result<String, String> {
+        let wipe = value
+            .wipe()
+            .ok_or("the wipe value is not a recipe".to_owned())?;
+        Ok(write_wipe(&wipe))
+    }
+
+    fn matches(&self, value: &Self::Value, grid: CraftingGrid) -> bool {
+        let Some(wipe) = value.wipe() else {
+            return false;
+        };
+        let keys: Vec<Option<ItemKey>> = grid
+            .cells
+            .iter()
+            .map(|cell| cell.as_ref().map(ItemStack::item))
+            .collect();
+        wipe.matches(&keys, |id| self.keys.key(id))
+    }
+
+    fn assemble(&self, value: &Self::Value, grid: CraftingGrid) -> Option<ItemStack> {
+        let wipe = value.wipe()?;
+        let mut out = ItemStack::new(self.keys.key(wipe.result())?, wipe.count())?;
+        // The result is a fresh stack (the configuration is wiped); a storage keeps the
+        // stored energy of the first configured input, as upstream does.
+        let source = grid
+            .cells
+            .iter()
+            .flatten()
+            .find(|stack| has_device_config(stack));
+        let carried = source.and_then(stack_energy);
+        let is_storage = matches!(
+            wipe.result(),
+            BASIC_STORAGE | HERCULEAN_STORAGE | GARGANTUAN_STORAGE
+        );
+        if wipe_preserves_energy(source.is_some(), is_storage)
+            && let Some(total) = carried
+            && !write_stack_energy(&mut out, total)
+        {
+            return None;
+        }
+        Some(out)
+    }
 }
 
 /// `FluxConfig`'s numbers as the readout names them.
@@ -350,6 +866,23 @@ impl Hooks for Mod {
             lava: r.particle_key("minecraft:lava"),
         };
         let _ = CREATION_KEYS.set(keys);
+        // Slice 3: the two custom crafting kinds. Registering them under this mod's own
+        // namespace reads the eight `flux_storage_recipe` / `config_wipe_recipe` files as
+        // this mod's recipes instead of refusing them as an unknown type; the item ids
+        // they may name are resolved once, because a craft-time match takes no host.
+        let recipe_keys = RecipeKeys {
+            keys: RECIPE_ITEMS
+                .iter()
+                .map(|id| (*id, r.item_key(id)))
+                .collect(),
+        };
+        r.register_crafting_recipe_serializer(
+            STORAGE_KIND,
+            StorageKind {
+                keys: recipe_keys.clone(),
+            },
+        );
+        r.register_crafting_recipe_serializer(WIPE_KIND, WipeKind { keys: recipe_keys });
         for (block, _, _) in DEVICES {
             let key = r.block_key(block);
             let Some(buffer) = buffer_of(block) else {
@@ -360,6 +893,26 @@ impl Hooks for Mod {
             // The type was declared on the line above; a refusal here is a programming error.
             r.block_entity_part(&kind, DevicePart)
                 .expect("a block entity type this mod declares takes its own part");
+        }
+    }
+
+    /// Before content loads: register the two component ids the crafting kinds carry, so a
+    /// stack's `fluxnetworks:stored_energy` / `fluxnetworks:device_config` is a known,
+    /// networked component.
+    fn component_types(&self, _context: &RegistrationContext, event: &mut ComponentTypesEvent<'_>) {
+        for id in [STORED_ENERGY_COMPONENT, DEVICE_CONFIG_COMPONENT] {
+            if !event.types.iter().any(|known| known == id) {
+                event.types.push(id.to_owned());
+            }
+        }
+    }
+
+    /// The merged tags were (re)published: the upgrade recipes' tag cells ask them at
+    /// craft time, when no host is available, so keep their members here.
+    fn tags_updated(&self, host: HostSide, _event: &mut TagsUpdatedEvent) {
+        match host {
+            HostSide::Server(host) => refresh_recipe_tags(host),
+            HostSide::Client(host) => refresh_recipe_tags(host),
         }
     }
 
@@ -1235,5 +1788,84 @@ mod tests {
             "another mod's root is not ours"
         );
         assert_eq!(subcommand(&our("")), None);
+    }
+
+    /// Slice 3: the jar's storage-upgrade file (shaped pattern, tag ingredient in object
+    /// form) decodes to the runtime's pattern; a wrong type, a short pattern or a missing
+    /// key refuse the file.
+    #[test]
+    fn a_jar_storage_upgrade_file_decodes() {
+        let json = r#"{"category":"misc","group":"fluxnetworks","pattern":["bbb","g g","bbb"],
+            "key":{"b":{"item":"fluxnetworks:basic_flux_storage"},"g":{"tag":"c:glass_panes"}},
+            "result":{"id":"fluxnetworks:herculean_flux_storage","count":1}}"#;
+        let value = decode_storage_recipe(json).expect("the jar shape decodes");
+        let upgrade = value.upgrade().expect("the value is a recipe");
+        assert_eq!(upgrade.result(), "fluxnetworks:herculean_flux_storage");
+        assert_eq!(upgrade.count(), 1);
+        assert_eq!(
+            upgrade.cells()[3],
+            PatternCell::Tagged("c:glass_panes".to_owned())
+        );
+        assert_eq!(upgrade.cells()[4], PatternCell::Empty);
+
+        let shipped = r#"{"type":"fluxnetworks:flux_storage_recipe","pattern":["bbb","g g","bbb"],
+            "key":{"b":"fluxnetworks:basic_flux_storage","g":"minecraft:glass_pane"},
+            "result":{"id":"fluxnetworks:herculean_flux_storage","count":1}}"#;
+        assert!(
+            decode_storage_recipe(shipped).is_ok(),
+            "the shipped string form decodes too"
+        );
+
+        let wrong_type = shipped.replace("flux_storage_recipe", "config_wipe_recipe");
+        assert!(decode_storage_recipe(&wrong_type).is_err());
+        let short = shipped.replace(r#"["bbb","g g","bbb"]"#, r#"["bbb","g g"]"#);
+        assert!(decode_storage_recipe(&short).is_err());
+        let missing_key = shipped.replace(r#""bbb","g g","bbb""#, r#""bbb","g x","bbb""#);
+        assert!(decode_storage_recipe(&missing_key).is_err());
+    }
+
+    /// Slice 3: a jar config-wipe file (one object ingredient) decodes; two ingredients or a
+    /// tagged ingredient refuse (upstream's files name one item each).
+    #[test]
+    fn a_jar_config_wipe_file_decodes() {
+        let json = r#"{"ingredients":[{"item":"fluxnetworks:flux_plug"}],
+            "result":{"id":"fluxnetworks:flux_plug","count":1}}"#;
+        let value = decode_wipe_recipe(json).expect("the jar shape decodes");
+        let wipe = value.wipe().expect("the value is a recipe");
+        assert_eq!(wipe.ingredient(), "fluxnetworks:flux_plug");
+        assert_eq!(wipe.result(), "fluxnetworks:flux_plug");
+
+        let two = r#"{"ingredients":[{"item":"fluxnetworks:flux_plug"},{"item":"fluxnetworks:flux_plug"}],
+            "result":{"id":"fluxnetworks:flux_plug","count":1}}"#;
+        assert!(decode_wipe_recipe(two).is_err());
+        let tagged = r#"{"ingredients":[{"tag":"c:glass_panes"}],
+            "result":{"id":"fluxnetworks:flux_plug","count":1}}"#;
+        assert!(decode_wipe_recipe(tagged).is_err());
+    }
+
+    /// Slice 3: the component reads the upgrade/wipe assemble rules need, over a plain patch.
+    #[test]
+    fn a_patch_answers_stored_energy_and_device_config() {
+        let mut patch = Compound::new();
+        assert_eq!(energy_in(&patch), None);
+        assert!(!patch_has(&patch, DEVICE_CONFIG_COMPONENT));
+        patch.insert(STORED_ENERGY_COMPONENT.into(), Tag::Long(1234));
+        patch.insert(
+            DEVICE_CONFIG_COMPONENT.into(),
+            Tag::Compound(Compound::new()),
+        );
+        assert_eq!(energy_in(&patch), Some(1234));
+        assert!(patch_has(&patch, DEVICE_CONFIG_COMPONENT));
+        // An int is the same energy in a narrower stack.
+        let mut narrow = Compound::new();
+        narrow.insert(STORED_ENERGY_COMPONENT.into(), Tag::Int(7));
+        assert_eq!(energy_in(&narrow), Some(7));
+        // A removal marker is not a value.
+        let mut removed = Compound::new();
+        removed.insert(
+            format!("!{DEVICE_CONFIG_COMPONENT}").as_str().into(),
+            Tag::Byte(1),
+        );
+        assert!(!patch_has(&removed, DEVICE_CONFIG_COMPONENT));
     }
 }
