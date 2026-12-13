@@ -45,13 +45,12 @@ use crate::runtime::{
     BASIC_CAPACITY, BASIC_TRANSFER, BlacklistConfig, ConfigWipe, ControllerConfig, DEFAULT_LIMIT,
     Device, DeviceCarry, DeviceKind, GARGANTUAN_CAPACITY, GARGANTUAN_TRANSFER, GapAfter,
     HERCULEAN_CAPACITY, HERCULEAN_TRANSFER, INVALID_NETWORK, PRI_GAIN_MAX, PatternCell,
-    StorageUpgrade, WirelessPhase, WirelessSetting, WirelessSlot, block_blacklisted,
+    ServerConfig, StorageUpgrade, WirelessPhase, WirelessSetting, WirelessSlot, block_blacklisted,
     carried_controller, carried_device, charge_room, clamp_priority, clamp_stored_energy,
-    comparator_strength, created_dust, creation_particles, format_blacklist_config,
-    format_wireless_store, gap_after, item_blacklisted, parse_blacklist_config,
-    parse_wireless_store, plan_cycle, plug_pull, point_push, pull_cap, storage_config_source,
-    storage_item_buffer, summed_energy, wipe_preserves_energy, wireless_demand, wireless_phase,
-    wireless_player_slots,
+    comparator_strength, created_dust, creation_particles, format_server_config,
+    format_wireless_store, gap_after, item_blacklisted, parse_server_config, parse_wireless_store,
+    plan_cycle, plug_pull, point_push, pull_cap, storage_config_source, storage_item_buffer,
+    summed_energy, wipe_preserves_energy, wireless_demand, wireless_phase, wireless_player_slots,
 };
 
 /// The five devices (`RegistryBlocks` in the jar): a plug, a point and the three storages.
@@ -1285,31 +1284,44 @@ const MOD_ID: &str = "fluxnetworks";
 /// naming more is a typo farm — the first entries are the ones that load).
 const BLACKLIST_CAP: usize = 1024;
 
-static BLACKLIST: Mutex<BlacklistConfig> = Mutex::new(BlacklistConfig {
-    blocks: Vec::new(),
-    items: Vec::new(),
+/// The live registered server config (slice 10: `[general]` press switch
+/// plus the slice-9 `[blacklist]` lists, one file). It starts press-on
+/// with empty lists — a `vec!` cannot build the phantom default in a
+/// static — and `config_loading` replaces it before any tick can read
+/// it, exactly as slice 9's empty table was replaced (its deviation 5).
+static SERVER_CONFIG: Mutex<ServerConfig> = Mutex::new(ServerConfig {
+    enable_flux_recipe: true,
+    blacklist: BlacklistConfig {
+        blocks: Vec::new(),
+        items: Vec::new(),
+    },
 });
 
-fn blacklist_snapshot() -> BlacklistConfig {
-    BLACKLIST
+fn server_config_snapshot() -> ServerConfig {
+    SERVER_CONFIG
         .lock()
-        .expect("the blacklist lock is held for one snapshot")
+        .expect("the server config lock is held for one snapshot")
         .clone()
 }
 
-/// Replace the live blacklist with a loaded config's lists, bounded.
-fn replace_blacklist(mut config: BlacklistConfig) {
-    config.blocks.truncate(BLACKLIST_CAP);
-    config.items.truncate(BLACKLIST_CAP);
-    *BLACKLIST
+fn blacklist_snapshot() -> BlacklistConfig {
+    server_config_snapshot().blacklist
+}
+
+/// Replace the live server config with a loaded file's, bounded.
+fn replace_server_config(mut config: ServerConfig) {
+    config.blacklist.blocks.truncate(BLACKLIST_CAP);
+    config.blacklist.items.truncate(BLACKLIST_CAP);
+    *SERVER_CONFIG
         .lock()
-        .expect("the blacklist lock is held for one replace") = config;
+        .expect("the server config lock is held for one replace") = config;
 }
 
 /// Parse one registered config's text and make it live (upstream's
-/// `reloadBlacklist` on every config load and reload).
-fn apply_blacklist_text(text: &str) {
-    replace_blacklist(parse_blacklist_config(text));
+/// `Server.load()` — `enableFluxRecipe` plus `reloadBlacklist` — on every
+/// config load and reload).
+fn apply_server_config_text(text: &str) {
+    replace_server_config(parse_server_config(text));
 }
 
 /// Whether the block at `pos` is on the block blacklist: upstream's
@@ -1477,12 +1489,12 @@ impl Hooks for Mod {
         }
     }
 
-    /// Slice 9: register the `[blacklist]` config as upstream's SERVER
-    /// config (`config/fluxnetworks-server.toml`, or the world's
-    /// `serverconfig/` copy), written with the upstream defaults when the
-    /// file is missing.
+    /// Slice 9/10: register the server config as upstream's SERVER config
+    /// (`config/fluxnetworks-server.toml`, or the world's `serverconfig/`
+    /// copy): the `[general]` press switch above the `[blacklist]` lists,
+    /// written with the upstream defaults when the file is missing.
     fn register_configs(&self, _host: HostSide, event: &mut RegisterConfigsEvent<'_>) {
-        let default = format_blacklist_config(&BlacklistConfig::default());
+        let default = format_server_config(&ServerConfig::default());
         event
             .configs
             .push(Config::new(MOD_ID, ConfigKind::Server, &default));
@@ -1492,15 +1504,16 @@ impl Hooks for Mod {
     /// (every mod hears every config, so the id is checked).
     fn config_loading(&self, _host: HostSide, event: &mut ConfigLoadingEvent<'_>) {
         if event.config.mod_id == MOD_ID {
-            apply_blacklist_text(&event.config.text);
+            apply_server_config_text(&event.config.text);
         }
     }
 
     /// The config file changed on disk: re-read it (upstream's
-    /// `ModConfigEvent.Reloading` → `FluxConfig.reload` → `reloadBlacklist`).
+    /// `ModConfigEvent.Reloading` → `FluxConfig.reload` → `Server.load()`,
+    /// press switch and `reloadBlacklist` together).
     fn config_reloading(&self, _host: HostSide, event: &mut ConfigReloadingEvent<'_>) {
         if event.config.mod_id == MOD_ID {
-            apply_blacklist_text(&event.config.text);
+            apply_server_config_text(&event.config.text);
         }
     }
 
@@ -1616,7 +1629,10 @@ impl Hooks for Mod {
     /// obsidian. The click is cancelled — the obsidian is not mined — and the press collapses:
     /// the gap below becomes cobblestone or the obsidian, which has slid down one.
     fn left_click_block(&self, host: &mut dyn ServerHost, event: &mut LeftClickBlockEvent) -> Flow {
-        if !runtime::CREATION_ENABLED {
+        // `general.enableFluxRecipe` (slice 10): upstream's early return
+        // (`EventHandler.java:74`) — no cancellation, so the click is an
+        // ordinary left-click and the redstone in the gap is untouched.
+        if !server_config_snapshot().enable_flux_recipe {
             return Flow::Continue;
         }
         let Some(keys) = CREATION_KEYS.get() else {
@@ -2694,26 +2710,36 @@ mod tests {
         replace_wireless_settings(saved);
     }
 
-    /// Slice 9: the table `config_loading` applies is the table the
-    /// neighbour scans read — replace/snapshot through the runtime config
-    /// text, restored afterwards so a parallel reader sees no change.
+    /// Slice 9/10: the table `config_loading`/`config_reloading` applies
+    /// is the table the neighbour scans and the press gate read —
+    /// replace/snapshot through the runtime config text, restored
+    /// afterwards so a parallel reader sees no change.
     #[test]
-    fn blacklist_round_trips_through_replace_and_snapshot() {
-        let saved = blacklist_snapshot();
-        apply_blacklist_text(
-            "blockBlacklistStrings = [\"minecraft:stone\", \"fluxnetworks:basic_flux_storage\"]\n\
+    fn server_config_round_trips_through_replace_and_snapshot() {
+        let saved = server_config_snapshot();
+        apply_server_config_text(
+            "[general]\nenableFluxRecipe = false\n\
+             blockBlacklistStrings = [\"minecraft:stone\", \"fluxnetworks:basic_flux_storage\"]\n\
              itemBlackListStrings = [\"fluxnetworks:flux_dust\"]\n",
         );
-        let live = blacklist_snapshot();
-        assert!(block_blacklisted(&live, "minecraft:stone"));
-        assert!(block_blacklisted(&live, "fluxnetworks:basic_flux_storage"));
-        assert!(item_blacklisted(&live, "fluxnetworks:flux_dust"));
+        let live = server_config_snapshot();
+        assert!(
+            !live.enable_flux_recipe,
+            "the press gate reads the loaded [general] switch"
+        );
+        assert!(block_blacklisted(&live.blacklist, "minecraft:stone"));
+        assert!(block_blacklisted(
+            &live.blacklist,
+            "fluxnetworks:basic_flux_storage"
+        ));
+        assert!(item_blacklisted(&live.blacklist, "fluxnetworks:flux_dust"));
+        assert_eq!(live.blacklist, blacklist_snapshot());
         assert_eq!(
-            parse_blacklist_config(&format_blacklist_config(&live)),
+            parse_server_config(&format_server_config(&live)),
             live,
             "snapshot -> config text -> parse is the map replace loaded"
         );
-        replace_blacklist(saved);
+        replace_server_config(saved);
     }
 
     /// Slice 2: the site of "creating flux" is an obsidian click with a bedrock or flux-block

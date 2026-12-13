@@ -283,8 +283,9 @@ pub fn clamp_priority(priority: i32) -> i32 {
 
 // ---- "creating flux": redstone compressed between bedrock (or a flux block) and obsidian ------
 
-/// `FluxConfig.enableFluxRecipe`'s default (`true`). The pack's config is not ported, so the
-/// mechanic is always on, which is what the default gives a player.
+/// `FluxConfig.enableFluxRecipe`'s default (`true`, `FluxConfig.java:213`): a
+/// [`ServerConfig`] with no `[general]` key carries this, so the press is on
+/// unless the registered config says otherwise (slice 10).
 pub const CREATION_ENABLED: bool = true;
 
 /// `EventHandler.onPlayerInteract` stops collecting redstone at `itemCount >= 512`, so one
@@ -895,6 +896,32 @@ impl Default for BlacklistConfig {
     }
 }
 
+/// The registered server config whole (`FluxConfig.Server`): the
+/// `[general]` creating-flux switch and the `[blacklist]` lists ride one
+/// file (`config/fluxnetworks-server.toml`), loaded and reloaded together
+/// (`Server.load()`, `FluxConfig.java:269,272`). Only those two sections
+/// are read; upstream's other keys (limits, chunk loading, …) stay
+/// hard-coded, as slice 9 recorded.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerConfig {
+    /// `general.enableFluxRecipe` (default `true`): whether redstone
+    /// compressed between bedrock (or a flux block) and obsidian becomes
+    /// flux dust. `false` makes the press an ordinary left-click
+    /// (`EventHandler.java:74`).
+    pub enable_flux_recipe: bool,
+    /// The `[blacklist]` lists (slice 9).
+    pub blacklist: BlacklistConfig,
+}
+
+impl Default for ServerConfig {
+    fn default() -> Self {
+        Self {
+            enable_flux_recipe: CREATION_ENABLED,
+            blacklist: BlacklistConfig::default(),
+        }
+    }
+}
+
 /// One blacklist entry as `EnergyUtils.reloadBlacklist` accepts it
 /// (`ResourceLocation.parse` + registry lookup): a `namespace:path` id in
 /// the registry's spelling. Empty and malformed entries are skipped, as
@@ -931,39 +958,60 @@ fn quoted_entries(value: &str) -> Vec<String> {
     entries
 }
 
-/// Parse the registered server config's `[blacklist]` lists. A key the file
+/// Parse the registered server config (slice 10: the `[general]` press
+/// switch and, as slice 9, the `[blacklist]` lists). A key the file
 /// carries replaces its default whole (an explicit `[]` is an empty list);
 /// a key it omits keeps the upstream default, as NeoForge fills the spec's
-/// default for a missing key. Unknown keys are ignored, so a file carrying
-/// upstream's other `FluxConfig` sections parses fine.
+/// default for a missing key. `enableFluxRecipe` reads its first token
+/// (`true`/`false`); any other value keeps the current (default `true`).
+/// Unknown keys are ignored, so a file carrying upstream's other
+/// `FluxConfig` sections parses fine.
 #[must_use]
-pub fn parse_blacklist_config(text: &str) -> BlacklistConfig {
-    let mut config = BlacklistConfig::default();
+pub fn parse_server_config(text: &str) -> ServerConfig {
+    let mut config = ServerConfig::default();
     for raw in text.lines() {
         let Some((key, value)) = raw.split_once('=') else {
             continue;
         };
-        let target = match key.trim() {
-            "blockBlacklistStrings" => &mut config.blocks,
-            "itemBlackListStrings" => &mut config.items,
-            _ => continue,
-        };
-        target.clear();
-        for entry in quoted_entries(value) {
-            if let Some(entry) = blacklist_entry(&entry)
-                && !target.contains(&entry)
-            {
-                target.push(entry);
+        match key.trim() {
+            "enableFluxRecipe" => {
+                let value = value.trim();
+                if value.starts_with("false") {
+                    config.enable_flux_recipe = false;
+                } else if value.starts_with("true") {
+                    config.enable_flux_recipe = true;
+                }
             }
+            "blockBlacklistStrings" | "itemBlackListStrings" => {
+                let target = if key.trim() == "blockBlacklistStrings" {
+                    &mut config.blacklist.blocks
+                } else {
+                    &mut config.blacklist.items
+                };
+                target.clear();
+                for entry in quoted_entries(value) {
+                    if let Some(entry) = blacklist_entry(&entry)
+                        && !target.contains(&entry)
+                    {
+                        target.push(entry);
+                    }
+                }
+            }
+            _ => continue,
         }
     }
     config
 }
 
-/// The `[blacklist]` section as the registered config writes it when the
-/// file is missing (upstream's defaults, upstream's empty item entry).
+/// Parse the registered server config's `[blacklist]` lists (slice 9;
+/// kept as the blacklist-only view of [`parse_server_config`]).
 #[must_use]
-pub fn format_blacklist_config(config: &BlacklistConfig) -> String {
+pub fn parse_blacklist_config(text: &str) -> BlacklistConfig {
+    parse_server_config(text).blacklist
+}
+
+/// The `[blacklist]` section exactly as the registered config writes it.
+fn format_blacklist_section(config: &BlacklistConfig) -> String {
     fn list(entries: &[String]) -> String {
         let quoted: Vec<String> = entries.iter().map(|e| format!("\"{e}\"")).collect();
         quoted.join(", ")
@@ -974,14 +1022,39 @@ pub fn format_blacklist_config(config: &BlacklistConfig) -> String {
         list(&config.items)
     };
     format!(
-        "# Flux Networks (Horizon) — server settings.\n\
-         [blacklist]\n\
+        "[blacklist]\n\
          # A blacklist for blocks which flux devices shouldn't connect to, use format 'modid:registry_name'\n\
          blockBlacklistStrings = [{}]\n\
          # A blacklist for items which wireless charging shouldn't charge to, use format 'modid:registry_name'\n\
          itemBlackListStrings = [{}]\n",
         list(&config.blocks),
         items
+    )
+}
+
+/// The `[blacklist]` section as the registered config writes it when the
+/// file is missing (upstream's defaults, upstream's empty item entry).
+#[must_use]
+pub fn format_blacklist_config(config: &BlacklistConfig) -> String {
+    format!(
+        "# Flux Networks (Horizon) — server settings.\n{}",
+        format_blacklist_section(config)
+    )
+}
+
+/// The registered server config as it is written when the file is missing:
+/// upstream's `[general]` default (`enableFluxRecipe = true`) above the
+/// `[blacklist]` defaults, in one file.
+#[must_use]
+pub fn format_server_config(config: &ServerConfig) -> String {
+    format!(
+        "# Flux Networks (Horizon) — server settings.\n\
+         [general]\n\
+         # Enables redstone being compressed with the bedrock and obsidian to get flux dusts.\n\
+         enableFluxRecipe = {}\n\
+         {}",
+        config.enable_flux_recipe,
+        format_blacklist_section(&config.blacklist)
     )
 }
 
@@ -2199,5 +2272,75 @@ mod tests {
             parse_blacklist_config(&format_blacklist_config(&config)),
             config
         );
+    }
+
+    // ---- slice 10: `general.enableFluxRecipe` on the same registered config -------------
+
+    /// `FluxConfig.java:213` defines `enableFluxRecipe` with default
+    /// `true`: a config without the key (or with an unreadable value)
+    /// leaves the creating-flux press enabled, as upstream leaves it.
+    #[test]
+    fn enable_flux_recipe_defaults_on() {
+        assert!(parse_server_config("").enable_flux_recipe);
+        assert!(parse_server_config("[general]\n").enable_flux_recipe);
+        assert!(
+            parse_server_config("enableFluxRecipe = maybe\n").enable_flux_recipe,
+            "an unreadable value keeps the default, it does not disable the press"
+        );
+        assert!(parse_server_config("enableFluxRecipe = true\n").enable_flux_recipe);
+    }
+
+    /// The press gate: with `enableFluxRecipe = false` in `[general]` the
+    /// press is off (`EventHandler.java:74` early return), while the
+    /// blacklist half of the same text still parses.
+    #[test]
+    fn enable_flux_recipe_false_turns_the_press_off() {
+        let text = "[general]\n\
+            enableFluxRecipe = false\n\
+            [blacklist]\n\
+            itemBlackListStrings = [\"fluxnetworks:basic_flux_storage\"]\n";
+        let config = parse_server_config(text);
+        assert!(!config.enable_flux_recipe);
+        assert!(item_blacklisted(
+            &config.blacklist,
+            "fluxnetworks:basic_flux_storage"
+        ));
+        assert!(!item_blacklisted(
+            &config.blacklist,
+            "fluxnetworks:herculean_flux_storage"
+        ));
+    }
+
+    /// The default text the registered config writes when the file is
+    /// missing carries both sections and parses back to the defaults
+    /// (press on, upstream's blacklist).
+    #[test]
+    fn the_default_server_config_round_trips() {
+        let config = ServerConfig::default();
+        let text = format_server_config(&config);
+        assert!(text.contains("[general]"), "default text: {text}");
+        assert!(
+            text.contains("enableFluxRecipe = true"),
+            "default text: {text}"
+        );
+        assert!(text.contains("[blacklist]"), "default text: {text}");
+        assert_eq!(parse_server_config(&text), config);
+    }
+
+    /// A disabled press survives the write/read round-trip too, so a
+    /// mid-run edit to `false` (reloaded through `config_reloading`) is
+    /// the value the press gate reads.
+    #[test]
+    fn a_disabled_press_round_trips_through_the_default_text() {
+        let config = ServerConfig {
+            enable_flux_recipe: false,
+            blacklist: BlacklistConfig {
+                blocks: vec!["minecraft:stone".to_owned()],
+                items: vec!["fluxnetworks:basic_flux_storage".to_owned()],
+            },
+        };
+        let text = format_server_config(&config);
+        assert!(text.contains("enableFluxRecipe = false"), "text: {text}");
+        assert_eq!(parse_server_config(&text), config);
     }
 }

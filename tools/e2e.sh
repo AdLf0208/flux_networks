@@ -82,9 +82,12 @@ export XDG_CONFIG_HOME=$SCRATCH/config
 export HORIZON_NO_AUDIO=1
 mkdir -p "$(dirname "$SOCK")" "$XDG_CONFIG_HOME"
 rm -f "$SOCK"
-# Slice 9: the registered SERVER config, seeded before the first launch
+# Slice 9/10: the registered SERVER config, seeded before the first launch
 # (config_loading reads it; the file is the config root, crashutilities'
-# route at this pin). minecraft:stone is the brief's named entry and
+# route at this pin). Slice 10 adds [general] enableFluxRecipe = true —
+# the creating-flux and wireless legs below run enabled; the FR/IB phases
+# at the end rewrite this same file mid-run (config_reloading) to prove
+# both gates. minecraft:stone is the brief's named entry and
 # fluxnetworks:basic_flux_storage is the fail-capable energy neighbour:
 # stone itself offers no FE here, so a plug beside stone alone would gain
 # 0 with no gate at all. Earlier phases keep flowing because every outside
@@ -93,6 +96,8 @@ rm -f "$SOCK"
 # item list keeps upstream's default ([""] = none), so wireless legs are
 # unaffected.
 cat > "$XDG_CONFIG_HOME/fluxnetworks-server.toml" <<'CFG'
+[general]
+enableFluxRecipe = true
 [blacklist]
 blockBlacklistStrings = ["minecraft:stone", "fluxnetworks:basic_flux_storage"]
 itemBlackListStrings = [""]
@@ -1332,4 +1337,138 @@ echo "  settled: source $(energy_of "$bl2_src_f") + plug $(energy_of "$bl2_plug_
 [ "$bl2_total" = 16000000 ] || fail "the control rig conserved $bl2_total FE, expected 16000000"
 echo "BLACKLIST: with minecraft:stone and fluxnetworks:basic_flux_storage on the block blacklist, the plug beside the full basic gained exactly 0 FE (source unmoved at 2000000, receiver 0) while the control plug beside an unlisted herculean drained its source and filled its receiver at exactly 120000 FE/t over both measured windows, FE conserved at 16000000"
 
-echo "PASS: redstone between bedrock or a flux block and obsidian becomes flux dust on a left-click (a stone base is refused, an empty press does nothing, 576 redstone gives 512 dust and leaves a stack), all seven carried shaped recipes craft with their declared id and count and consume their ingredients (two wrong patterns stay empty), the two storage upgrades and six config wipes craft with their declared ids and counts and consume their ingredients (four wrong patterns stay empty), an unlinked network moved nothing; joined, the plug drained the source at 120,000 FE/t, the network carried it two blocks to the point, the point filled the receiver, FE was conserved, a point on another network carried nothing, a full receiver refused more, breaking a device keeps its energy/settings (loaded 1234567 FE on network 4242 restored exactly, empty plain, wipe kept energy, upgrade summed six carried basics, and a joined controller kept network 4242 config-only through break and place), a player holding a chargeable stack beside a joined controller gained whole item inserts exactly as the source lost them while a foreign-network controller beside them gained nothing, and wireless slot classes charged the non-selected hotbar, armor and off-hand stacks exactly while the selected stack gained nothing under HOT_BAR only, and the wireless setting persisted per world (store line parsed exact, relaunch charged again with no wireless command re-issued, a never-configured fresh-world profile gained exactly 0), and the block blacklist refused a listed basic storage beside a plug (plug gained exactly 0, source unmoved) while the unlisted control beside it drained and filled at exactly 120,000 FE/t with FE conserved"
+# ---- slice 10: enableFluxRecipe gate + item blacklist, reloaded mid-run -----------------------
+# The seeded config above ran enabled/unlisted through every leg so far.
+# These phases rewrite the one registered file mid-run; the pin polls its
+# mtime once a second and hands the new text to config_reloading, which
+# re-parses [general] and [blacklist] together (Server.load() upstream).
+# Each flip waits out the poll, and the leg's own behaviour is the proof
+# the reload landed: a press that must stay inert, then work again; a
+# held basic that must gain exactly 0 listed, then charge unlisted at
+# the proved whole-insert rate with sourceJ's loss exact.
+rewrite_server_config() { # ENABLE ITEMENTRIES: whole-file rewrite + reload wait
+    cat > "$XDG_CONFIG_HOME/fluxnetworks-server.toml" <<CFG
+[general]
+enableFluxRecipe = $1
+[blacklist]
+blockBlacklistStrings = ["minecraft:stone", "fluxnetworks:basic_flux_storage"]
+itemBlackListStrings = [$2]
+CFG
+    echo "  rewrote server config (enableFluxRecipe=$1 itemBlackListStrings=[$2]): $(cat "$XDG_CONFIG_HOME/fluxnetworks-server.toml" | tr '\n' ' ')"
+    sleep 3
+    ctrl wait 60 >/dev/null
+}
+
+echo "== FR1: enableFluxRecipe=false reloaded mid-run — the bedrock press leaves the redstone and makes no dust =="
+rewrite_server_config false '""'
+stand_by 20 6
+press_base 20 6 minecraft:bedrock
+summon_redstone 20 6 8
+fr_before_dust=$(dust)
+echo "  before the click: redstone $(redstone_items 20 6) in the gap; dust $fr_before_dust"
+click_obsidian 20 6
+fr_left=$(redstone_items 20 6)
+fr_after_dust=$(dust)
+fr_gap=$(block_name 20 101 6)
+echo "  after the click: redstone left $fr_left; obsidian at 20,102,6 is '$(block_name 20 102 6)'; gap '$fr_gap'; dust $fr_before_dust -> $fr_after_dust"
+[ "$fr_left" = 8 ] || fail "enableFluxRecipe=false still consumed the redstone ($fr_left of 8 left)"
+[ "$fr_after_dust" = "$fr_before_dust" ] || fail "a disabled press made flux dust ($fr_before_dust -> $fr_after_dust)"
+[ "$(block_name 20 102 6)" = "minecraft:air" ] || fail "a disabled press cancelled the click anyway (the obsidian is still there)"
+[ "$fr_gap" = "minecraft:air" ] || fail "a disabled press wrote '$fr_gap' into the gap"
+if [ "$SELFTEST" = 1 ]; then
+    echo "  SELFTEST: expecting the disabled press to have eaten the redstone (this must fail)"
+    [ "$fr_left" != 8 ] || fail "SELFTEST inverted-fluxrecipe: the redstone survived a disabled press, as it should"
+fi
+clear_at 20 6
+
+echo "== FR2: enableFluxRecipe restored true (mid-run again) — the same press works again =="
+rewrite_server_config true '""'
+stand_by 22 6
+press_base 22 6 minecraft:bedrock
+summon_redstone 22 6 8
+fr2_before_dust=$(dust)
+click_obsidian 22 6
+fr2_left=$(redstone_items 22 6)
+fr2_gap=$(block_name 22 101 6)
+echo "  after the click: redstone left $fr2_left; obsidian at 22,102,6 is '$(block_name 22 102 6)'; gap '$fr2_gap'"
+[ "$fr2_left" = 0 ] || fail "the re-enabled press did not consume its redstone ($fr2_left left)"
+[ "$(block_name 22 102 6)" = "minecraft:air" ] || fail "the re-enabled press did not consume the obsidian"
+case "$fr2_gap" in
+    minecraft:cobblestone | minecraft:obsidian) ;;
+    *) fail "the re-enabled press left '$fr2_gap' in the gap, not cobblestone or the obsidian" ;;
+esac
+collect 22 6
+fr2_after_dust=$(dust)
+echo "  dust $fr2_before_dust -> $fr2_after_dust"
+[ $(( fr2_after_dust - fr2_before_dust )) -eq 8 ] || fail "the re-enabled press made $(( fr2_after_dust - fr2_before_dust )) flux dust, not 8"
+if [ "$SELFTEST" = 1 ]; then
+    echo "  SELFTEST: expecting the re-enabled press to have made no dust (this must fail)"
+    [ $(( fr2_after_dust - fr2_before_dust )) -ne 8 ] || fail "SELFTEST inverted-fluxrecipe-restore: the re-enabled press made exactly 8 dust, as it should"
+fi
+echo "FLUXRECIPE: with enableFluxRecipe=false reloaded mid-run, the bedrock press left all 8 redstone in the gap, made no dust (parsed counts unchanged), mined the obsidian as an ordinary click and wrote nothing into the gap; restoring true mid-run made the same press consume its redstone and the obsidian and yield exactly 8 dust again"
+
+echo "== IB1: fluxnetworks:basic_flux_storage on itemBlackListStrings (mid-run reload) — the joined held basic gains exactly 0 =="
+rewrite_server_config true '"fluxnetworks:basic_flux_storage"'
+ctrl tp 12.5 100 20.5 >/dev/null
+ctrl wait 10 >/dev/null
+ws_devices ib1_before
+wp_holds_fresh
+ib1_from=$(wc_stack_energy)
+echo "  fresh held stack reads $ib1_from FE before joining"
+[ "$ib1_from" = 0 ] || fail "the fresh held basic already holds $ib1_from FE before the item-blacklist leg"
+say "fluxnetworks wireless 77 3"
+ctrl wait 10 >/dev/null
+ctrl messages 12 | jq -r '.chat[]' | grep -qx "Wireless charging set to network 77 mode 3." \
+    || fail "the IB1 wireless command did not answer: $(ctrl messages 12 | jq -c .chat)"
+ctrl wait 80 >/dev/null
+ib1_after=$(wc_stack_energy)
+ws_devices ib1_after
+ib1_ctrl_line=$(info 11 100 20)
+echo "  LISTED: held $ib1_from -> $ib1_after FE; sourceJ $ib1_before_src -> $ib1_after_src FE; plugJ $ib1_before_plug -> $ib1_after_plug FE; controllerJ $ib1_before_ctrl -> $ib1_after_ctrl FE"
+echo "    controllerJ: $ib1_ctrl_line"
+[ "$ib1_after" = 0 ] || fail "the item-blacklisted held basic gained $ib1_after FE beside the joined controller"
+[ "$ib1_after_src" = "$ib1_before_src" ] || fail "sourceJ moved while the held basic was item-blacklisted: $ib1_before_src -> $ib1_after_src FE"
+[ "$ib1_after_plug" = "$ib1_before_plug" ] || fail "plugJ moved while the held basic was item-blacklisted"
+[ "$ib1_after_ctrl" = "$ib1_before_ctrl" ] || fail "controllerJ's buffer moved while the held basic was item-blacklisted"
+case "$ib1_ctrl_line" in *"wants 0,"*) ;; *) fail "controllerJ still wants FE with the held basic item-blacklisted: $ib1_ctrl_line" ;; esac
+if [ "$SELFTEST" = 1 ]; then
+    echo "  SELFTEST: expecting the item-blacklisted held basic to have gained FE (this must fail)"
+    [ "$ib1_after" != 0 ] || fail "SELFTEST inverted-itemblacklist: the listed held basic gained exactly 0 FE, as it should"
+fi
+
+echo "== IB2: the item unlisted again (mid-run reload) — the same joined rig charges at the proved rate =="
+# Freeze first, so nothing charges during the reload wait (a gain before
+# the baseline read would vanish into the fresh-stack replace and skew
+# the exact delta); the join is re-issued after the read, as in WC1.
+wc_freeze
+rewrite_server_config true '""'
+ws_devices ib2_before
+wp_holds_fresh
+ib2_from=$(wc_stack_energy)
+echo "  fresh held stack reads $ib2_from FE while wireless is off"
+[ "$ib2_from" = 0 ] || fail "the fresh held basic already holds $ib2_from FE before the unlisted leg"
+say "fluxnetworks wireless 77 3"
+ctrl wait 10 >/dev/null
+ctrl messages 12 | jq -r '.chat[]' | grep -qx "Wireless charging set to network 77 mode 3." \
+    || fail "the IB2 wireless command did not answer: $(ctrl messages 12 | jq -c .chat)"
+WC_FROM=$ib2_from
+ib2_poll=$(wc_poll_gain)
+echo "  held stack: $ib2_from -> $ib2_poll FE"
+wc_freeze
+ib2_after=$(wc_stack_energy)
+ws_devices ib2_after
+ib2_gain=$((ib2_after - ib2_from))
+ib2_lost=$((ib2_before_src - ib2_after_src))
+ib2_settled_delta=$(( (ib2_after_plug + ib2_after_ctrl) - (ib2_before_plug + ib2_before_ctrl) ))
+echo "  UNLISTED: held +$ib2_gain FE; sourceJ lost $ib2_lost FE; settled plugJ+controllerJ delta $ib2_settled_delta FE"
+[ "$ib2_gain" -gt 0 ] || fail "the unlisted held basic gained nothing after the item came off the blacklist"
+[ $((ib2_gain % 20000)) -eq 0 ] || fail "the unlisted held basic gained $ib2_gain FE, not whole 20000 FE item inserts"
+[ "$ib2_lost" -eq $((ib2_gain + ib2_settled_delta)) ] \
+    || fail "sourceJ lost $ib2_lost FE but the unlisted stack gained $ib2_gain FE and the settled delta was $ib2_settled_delta FE"
+if [ "$SELFTEST" = 1 ]; then
+    echo "  SELFTEST: expecting the unlisted held basic to have gained nothing (this must fail)"
+    [ "$ib2_gain" = 0 ] || fail "SELFTEST inverted-itemblacklist-restore: the unlisted held basic gained $ib2_gain FE, as it should"
+fi
+echo "ITEMBLACKLIST: with fluxnetworks:basic_flux_storage on itemBlackListStrings (reloaded mid-run), the joined controller's held basic gained exactly 0 FE (sourceJ/plugJ/controllerJ unmoved, wants 0, all parsed); removing it from the list (reloaded again) charged the same rig at the proved whole-20000-insert rate with sourceJ's loss exact"
+
+echo "PASS: redstone between bedrock or a flux block and obsidian becomes flux dust on a left-click (a stone base is refused, an empty press does nothing, 576 redstone gives 512 dust and leaves a stack), all seven carried shaped recipes craft with their declared id and count and consume their ingredients (two wrong patterns stay empty), the two storage upgrades and six config wipes craft with their declared ids and counts and consume their ingredients (four wrong patterns stay empty), an unlinked network moved nothing; joined, the plug drained the source at 120,000 FE/t, the network carried it two blocks to the point, the point filled the receiver, FE was conserved, a point on another network carried nothing, a full receiver refused more, breaking a device keeps its energy/settings (loaded 1234567 FE on network 4242 restored exactly, empty plain, wipe kept energy, upgrade summed six carried basics, and a joined controller kept network 4242 config-only through break and place), a player holding a chargeable stack beside a joined controller gained whole item inserts exactly as the source lost them while a foreign-network controller beside them gained nothing, and wireless slot classes charged the non-selected hotbar, armor and off-hand stacks exactly while the selected stack gained nothing under HOT_BAR only, and the wireless setting persisted per world (store line parsed exact, relaunch charged again with no wireless command re-issued, a never-configured fresh-world profile gained exactly 0), and the block blacklist refused a listed basic storage beside a plug (plug gained exactly 0, source unmoved) while the unlisted control beside it drained and filled at exactly 120,000 FE/t with FE conserved, and the mid-run-reloaded config gates held in game (enableFluxRecipe=false left all 8 redstone in the gap and made no dust while restoring true made the press yield exactly 8 again, and basic_flux_storage on itemBlackListStrings held a joined basic at exactly 0 FE while unlisting it charged the same rig at the proved rate with sourceJ's loss exact)"

@@ -2173,21 +2173,175 @@ Skills: superpowers/using-superpowers, writing-plans, test-driven-development, s
 Package: `fluxnetworks.hmod`, **175,655 B**, sha256
 `44e3120853753b0a1c7007ba668e22672f458ca119392ed1a5b5bf87a8ce012b`.
 
+## Slice 10 — the `enableFluxRecipe` gate and the item blacklist in game (0.2.11)
+
+**Pin:** Horizon `11cd4438f756aa5ed1fb90802dfde0cf7a9e38be` + horizon-mixins
+`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`, `package_format` 6, `content_api` "0.2".
+**Version 0.2.11.** Class `content`, tier `machines`, licence MIT rank 0, unchanged.
+No publishing in this slice (0.2.10 was just published, PR #2080; the
+orchestrator appends any bump onto the retained PR).
+
+### Gate first (jar semantics + reload surface, before any edit)
+
+Evidence: `ports/_shared/evidence/fluxnetworks/fluxrecipegate/gate.md` (and
+`slot-status-start.log`: no flux job, no orphan lease). Jar
+`FluxNetworks-1.21.1-8.0.0.jar`: `FluxConfig$Server.class` strings name
+section `general`, key `enableFluxRecipe` ("Enables redstone being
+compressed with the bedrock and obsidian to get flux dusts."), and
+`EventHandler.class` names it. Upstream (`SonarSonic/Flux-Networks` 1.21 @
+`ea8b6e0`, shallow clone read this slice, deleted after the gate):
+`define("enableFluxRecipe", true)` in `[general]`
+(`FluxConfig.java:209-213`, **default true**); `Server.load()` copies it to
+the static in the same cycle as `reloadBlacklist` (`:269,272`); the press
+returns early with no cancellation when it is false
+(`EventHandler.onPlayerInteract`, `EventHandler.java:74`), so the click is
+an ordinary left-click. The item gate is `EnergyUtils.getConnector(stack)`
+returning null for a listed item at `FluxControllerHandler.java:180`.
+Pin per part at 11cd443: `config_reloading` polls the tracked file's mtime
+once a second (`native_configs.rs:23,60-85`); the seeded
+`config/fluxnetworks-server.toml` (no world `serverconfig/` copy) is the
+tracked path, so a mid-run rewrite reloads both sections. Both halves
+EXPRESSIBLE on the 0.2.10 registered config; nothing blocked.
+
+### What changed
+
+| File | Change |
+|---|---|
+| `src/runtime.rs` | `ServerConfig` (`enable_flux_recipe` + `BlacklistConfig`), `parse_server_config` (both sections; a present blacklist key still replaces whole; an unreadable `enableFluxRecipe` value keeps the default), `format_server_config` (registered default text with `[general]` above `[blacklist]`); `parse_blacklist_config`/`format_blacklist_config` kept as the blacklist-only view — 4 tests |
+| `src/lib.rs` | the live static is now the whole `ServerConfig`; `config_loading`/`config_reloading` apply `Server.load()` semantics to both sections; `register_configs` writes the two-section default; the press hook gates on the live switch (early `Continue`, upstream's shape) — glue test updated/extended |
+| `tools/e2e.sh` | seeded config gains `[general] enableFluxRecipe = true`; FR1/FR2/IB1/IB2 phases after BL2 rewrite the one file mid-run (reload wait) and flip each gate both ways |
+| `horizon-mod.toml`, `Cargo.toml` | 0.2.10 -> **0.2.11** (description names the general switch) |
+
+### TDD and ladder
+
+Runtime red first: the new server-config rules failed to compile (11
+errors, `red-test.log`, TEST_EXIT:101, forwarded), then green. Final
+bytes: **82 passed** (was 78), clippy `-D warnings` clean (forwarded,
+`final-test-clippy.log`). Fmt: the forwarded `cargo fmt --check` failed
+(`fmt-check-forwarded.log`, FMT_EXIT:1), so `cargo fmt` ran as one direct
+local run (slices 5-9 precedent, `fmt-direct.log`), then the forwarded
+`--check` passed (FMT_EXIT:0, `fmt-recheck.log`); test+clippy re-ran
+forwarded on the formatted bytes (`final-test-clippy.log`,
+TEST_CLIPPY_EXIT:0). Package built twice byte-identical in one local
+lease and delivered to the port root: **177,346 B**, sha256
+`f9bb5393288476548dff1230d978ec31b5120b5f4259a5e3c6eca7723137edc9`, 135
+entries, no packed `Cargo.lock`; `check` exit 0 (forwarded) and `fits`
+against the pin build exit 0 (`11cd443 made for`, `fits-pin.log`); fits
+against today's moved nightly (`f1bb66f does not fit: 2 items changed`,
+`Tags::name` removed / `Item` literal — both unrelated to this package,
+slice-7 precedent) is recorded in `check-fits-forwarded.log`.
+`verify-sdk-package.py` 1/1 on the final notes (`verify.log`; its tests
+line reads the older `sdk-test.log`, the 82 count is
+`final-test-clippy.log`). Carry `--check` shows only the 7 known loot
+DIFFs (`carry-check.log`). Routing per step: `BUILD_LOCAL` unset
+forwarded first for test/clippy/fmt-check/check/fits; the two package
+builds local because a forwarded build lands in the remote `target/`
+and does not pull the `.hmod` back (measured slice 4); `cargo fmt`
+itself direct local only after the forwarded FMT_EXIT:1 (above);
+launcher build and e2e legs local on the launcher export
+(`~/.cache/horizon-e2e`, native-11cd443-65f0573f3936); check/fits ran
+with `HORIZON_SDK_BASE` exported to the 11cd443 channel.
+
+### In-game proof (launcher-built game, native-11cd443-65f0573f3936)
+
+Evidence `ports/_shared/evidence/fluxnetworks/fluxrecipegate/`
+(copies in `ports/_shared/evidence/fluxnetworks-e2e/e2e-fluxrecipegate-*.log`):
+main leg **PASS + EXIT:0** on the first run, unmodded control
+**FAIL + EXIT:1** (`the redstone was not consumed (8 left)`),
+`SELFTEST=1` **FAIL + EXIT:1**. Verbatim FR/IB lines:
+
+```
+  after the click: redstone left 8; obsidian at 20,102,6 is 'minecraft:air'; gap 'minecraft:air'; dust 0 -> 0
+  after the click: redstone left 0; obsidian at 22,102,6 is 'minecraft:air'; gap 'minecraft:obsidian'
+  dust 0 -> 8
+FLUXRECIPE: with enableFluxRecipe=false reloaded mid-run, the bedrock press left all 8 redstone in the gap, made no dust (parsed counts unchanged), mined the obsidian as an ordinary click and wrote nothing into the gap; restoring true mid-run made the same press consume its redstone and the obsidian and yield exactly 8 dust again
+  LISTED: held 0 -> 0 FE; sourceJ 16000000 -> 16000000 FE; plugJ 0 -> 0 FE; controllerJ 0 -> 0 FE
+    controllerJ: Flux Controller at 11,100,20: 0/800000 FE (network 77, limit 800000 FE/t, priority 0, wants 0, t=1396)
+  UNLISTED: held +180000 FE; sourceJ lost 980000 FE; settled plugJ+controllerJ delta 800000 FE
+ITEMBLACKLIST: with fluxnetworks:basic_flux_storage on itemBlackListStrings (reloaded mid-run), the joined controller's held basic gained exactly 0 FE (sourceJ/plugJ/controllerJ unmoved, wants 0, all parsed); removing it from the list (reloaded again) charged the same rig at the proved whole-20000-insert rate with sourceJ's loss exact
+```
+
+FR1's press stands on bedrock with 8 summoned redstone: with the gate
+reloaded off, all 8 remain parsed in the gap, the dust count is
+unchanged, the obsidian is mined to air as an ordinary click (no
+cancellation — upstream's early return), and the gap stays air. FR2
+reloads `true` and the same press consumes redstone and obsidian and
+yields exactly 8 dust. IB1 joins the player to network 77 (mode 3)
+holding a fresh basic: listed, it gains exactly 0 over 80 ticks with
+sourceJ/plugJ/controllerJ unmoved and `wants 0` parsed. IB2 freezes,
+unlists (reload), re-joins and charges: +180,000 FE in whole 20,000
+inserts, sourceJ's loss exactly the gain plus the settled
+plug/controller delta. BL1/BL2, WP1-WP3, WC1/WC2, WS1-WS3, CB1-CB2,
+BK1-BK4, the recipetypes legs and the transfer legs are green in the
+same run (BL2 control: source lost 2,760,000 FE in 23 ticks, receiver
+gained 2,760,000 FE in 23 ticks; settled sum 16,000,000 FE). The
+SELFTEST leg flips at the slice-2 stone-base assertion (script order),
+as in slices 3-9; FR1, FR2, IB1 and IB2 each carry their own flipped
+expectation behind it.
+
+### Coverage (slice 9's open rows, resolved)
+
+| Family | State | Where |
+|---|---|---|
+| `enableFluxRecipe = false` press gate | **tested** | FR1: redstone 8 left parsed, dust unchanged parsed, obsidian mined (not cancelled), gap air — all after a mid-run reload |
+| press restored by reload | **tested** | FR2: `true` reloaded mid-run, press yields exactly 8 dust parsed |
+| item blacklist gates wireless charging | **tested** | IB1: joined held basic exactly 0 FE listed (source/plug/controller unmoved, `wants 0` parsed); IB2: unlisted again charges whole inserts, source loss exact |
+| server-config keys/defaults/reload rules | **unit-tested + in-game** | 4 runtime tests + glue round-trip (82 tests); seeded load + three mid-run reloads in game |
+| point desired/push gate (same `getConnector` mechanism) | **same helper, not isolated in game** | unchanged from slice 9 |
+| other `FluxConfig` keys (limits, chunk loading, …) | **not ported** | deviation 1 below; the next slice gates on the `[energy]` limits |
+| curios slots | `blocked(no-curio-surface)` | unchanged row |
+
+### Deviations
+
+1. **Only `enableFluxRecipe` and the two blacklist lists are read.**
+   The registered file now carries `[general]` and `[blacklist]`;
+   upstream's other keys (`enableChunkLoading`, the `[energy]` limits,
+   `maximumPerPlayer`, super-admin permission, …) stay hard-coded or
+   unported, as slice 9's deviation 2 recorded for limits. A hand-written
+   file carrying them parses (unknown keys ignored).
+2. **An unreadable `enableFluxRecipe` value keeps the default `true`**
+   (first-token `true`/`false` only), where NeoForge's spec corrects a
+   malformed boolean to its default with a warning this port has no
+   logger for. Same outcome, no warning.
+3. **The live table starts press-on with empty lists until
+   `config_loading`** (slice 9 deviation 5 carried): a `vec!` cannot
+   build the phantom default in a static, and no tick reads the table
+   before the load. Slice 9 deviations 3 (unknown ids kept) and 4
+   (1024-entry cap) carry unchanged.
+4. **Reload proof is behavioural**: each mid-run flip is proven by the
+   gated behaviour itself flipping both ways (FR1→FR2, IB1→IB2), after
+   the harness waits out the pin's one-second mtime poll (`sleep 3` +
+   60 ticks). No config-state readout exists at this pin.
+
+### Changelog for 0.2.11
+
+> The creating-flux press now follows the server config: general
+> enableFluxRecipe (default true) in config/fluxnetworks-server.toml
+> turns the bedrock press off when false (the redstone is left and no
+> dust is made), read at load and reloaded on a file change. The item
+> blacklist is proven in game: with fluxnetworks:basic_flux_storage
+> listed, a joined controller's held basic gains exactly 0 FE, and
+> unlisting it charges the same rig at the proved rate. Package
+> 177346 B, sha256
+> f9bb5393288476548dff1230d978ec31b5120b5f4259a5e3c6eca7723137edc9,
+> check and fits (pin) exit 0, verify-sdk-package 1/1, 82 tests.
+
+Skills: superpowers/using-superpowers, writing-plans, test-driven-development, systematic-debugging, verification-before-completion; BeautifulRust/rust-best-practices, rust-review
+
+Package: `fluxnetworks.hmod`, **177,346 B**, sha256
+`f9bb5393288476548dff1230d978ec31b5120b5f4259a5e3c6eca7723137edc9`.
+
 ## Next slice
 
-Gate the creating-flux mechanic on `enableFluxRecipe` and prove the item
-blacklist in game, both on the registered Server config this slice lands
-(the `general`/`blacklist` sections of upstream's `FluxConfig`, whose
-other keys slice 9 deviation 2 records as still hard-coded). It fits the
-`machines` tier: no new hook class, just a config read in the existing
-creation hook and the existing wireless scans. Gate first on jar
-semantics (`FluxConfig.java` `general.enableFluxRecipe` default true;
-`EnergyUtils` item gate at `FluxControllerHandler.java:180`) and confirm
-the reload route (`config_reloading`, measured end-to-end this slice's
-seeded load) so the item leg can list `fluxnetworks:basic_flux_storage`
-mid-run. In-game assertions: with `enableFluxRecipe = false` in the
-seeded config, the bedrock press leaves the redstone in the gap and makes
-no dust (parsed inventory counts, stone/flux-block bases unchanged);
-with the basic item on `itemBlackListStrings`, a joined controller's
-held basic gains exactly 0 while the same rig with the item unlisted
-charges at the proved rate — both parsed, SELFTEST inverting each.
+Read the `[energy]` limits from the same registered config where the
+pin allows it (`FluxConfig.java:233-261`: `defaultLimit` 800000 and the
+three tier capacity/transfer pairs, today hard-coded constants), gate
+first on jar semantics and on whether the register-time `block_energy`
+declarations can follow a config that loads per world — parts that
+cannot (declared capacities) become `blocked(<symbol>)` rows, not
+fakes. It fits the `machines` tier: no new hook class, just the live
+config the last two slices landed. In-game assertion: seed
+`defaultLimit = 400000` (mid-run reload like FR/IB), place a fresh flux
+plug, and assert its parsed `/fluxnetworks info` readout `limit 400000
+FE/t` exact (the unseeded control reads 800000), with the transfer
+legs still green at the seeded rate; SELFTEST inverting the readout.
