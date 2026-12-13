@@ -46,7 +46,7 @@ use crate::runtime::{
     carried_device, charge_room, clamp_priority, clamp_stored_energy, comparator_strength,
     created_dust, creation_particles, gap_after, plan_cycle, plug_pull, point_push, pull_cap,
     storage_config_source, storage_item_buffer, summed_energy, wipe_preserves_energy,
-    wireless_demand, wireless_phase,
+    wireless_demand, wireless_phase, wireless_player_slots,
 };
 
 /// The five devices (`RegistryBlocks` in the jar): a plug, a point and the three storages.
@@ -2044,25 +2044,66 @@ fn move_fe(
     .min(max) as i32
 }
 
+/// The player's selected hotbar slot as a `PlayerSlot` number, or -1 when
+/// the pin cannot read it (the hotbar exclusion then excludes nothing,
+/// upstream's selected-empty case).
+fn player_selected_number(host: &dyn ServerHost, player: mod_api::PlayerRef) -> i32 {
+    player
+        .selected_slot(host)
+        .and_then(|slot| i32::try_from(slot).ok())
+        .unwrap_or(-1)
+}
+
+/// The `PlayerSlot` a wireless send for `slot` writes through (slice 7):
+/// the main hand at the selected number (0 when unreadable, the slice-6
+/// fallback), the off hand at -106, hotbar and armor at their own numbers.
+fn wireless_place(player: u128, slot: WirelessSlot, selected: i32) -> ItemPlace {
+    let number = match slot {
+        WirelessSlot::MainHand => {
+            if (0..=8).contains(&selected) {
+                selected
+            } else {
+                0
+            }
+        }
+        WirelessSlot::OffHand => -106,
+        WirelessSlot::HotBar(number) | WirelessSlot::Armor(number) => number,
+    };
+    ItemPlace::PlayerSlot {
+        player,
+        slot: number,
+    }
+}
+
 /// The demand a controller on `network` samples this cycle:
 /// `chargeAllItems(limit, true)` over every online player's eligible
-/// main/off-hand stacks — each answering stack's room, summed and capped
-/// at `limit`. A stack answering no item-energy handler has no room to
+/// stacks in upstream handler order (main, off, hotbar excluding the
+/// selected, armor) — each answering stack's room, summed and capped at
+/// `limit`. A stack answering no item-energy handler has no room to
 /// offer, exactly as upstream's connector-less stack is passed over.
+/// Hand reads stay for the hands (proved at the level pass in slice 6);
+/// hotbar and armor have no hand place and read by `PlayerSlot`.
 fn wireless_sample(host: &mut dyn ServerHost, network: i32, limit: i32) -> i32 {
     let mut rooms: Vec<i32> = Vec::new();
     for player in host.players().server_players() {
         let setting = wireless_setting(player.uuid());
-        for (slot, hand) in [
-            (WirelessSlot::MainHand, Hand::Main),
-            (WirelessSlot::OffHand, Hand::Off),
-        ] {
-            if !setting.charges(network, slot) {
-                continue;
-            }
-            let place = ItemPlace::PlayerHand {
-                player: player.uuid(),
-                hand,
+        let selected = player_selected_number(&*host, player);
+        for slot in wireless_player_slots(&setting, network, selected) {
+            let place = match slot {
+                WirelessSlot::MainHand => ItemPlace::PlayerHand {
+                    player: player.uuid(),
+                    hand: Hand::Main,
+                },
+                WirelessSlot::OffHand => ItemPlace::PlayerHand {
+                    player: player.uuid(),
+                    hand: Hand::Off,
+                },
+                WirelessSlot::HotBar(number) | WirelessSlot::Armor(number) => {
+                    ItemPlace::PlayerSlot {
+                        player: player.uuid(),
+                        slot: number,
+                    }
+                }
             };
             if let Some(capability) = place.capability(host, &ITEM_ENERGY) {
                 let room = capability
@@ -2140,28 +2181,20 @@ fn wireless_send(host: &mut dyn ServerHost, player: mod_api::PlayerRef) {
             continue;
         };
         let mut budget = held.min(limit.max(0)).max(0);
-        for slot in [WirelessSlot::MainHand, WirelessSlot::OffHand] {
+        // Writes go through the inventory slot, not the hand place:
+        // measured (probe-wireless.log, and rftoolsutility's porter
+        // note), a `PlayerHand` exchange outside a click transaction
+        // reports success but lands nowhere, while `PlayerSlot` writes
+        // persist. The demand sample above reads by hand fine. Slots
+        // resolve in upstream order with the selected hotbar slot
+        // excluded (slice 7); this route stays `player_tick_post` +
+        // `PlayerSlot` — do not regress it to by-UUID hand places.
+        let selected = player_selected_number(&*host, player);
+        for slot in wireless_player_slots(&setting, network, selected) {
             if budget <= 0 {
                 break;
             }
-            if !setting.charges(network, slot) {
-                continue;
-            }
-            // Writes go through the inventory slot, not the hand place:
-            // measured (probe-wireless.log, and rftoolsutility's porter
-            // note), a `PlayerHand` exchange outside a click transaction
-            // reports success but lands nowhere, while `PlayerSlot`
-            // writes persist. The demand sample above reads by hand fine.
-            let place = match slot {
-                WirelessSlot::MainHand => ItemPlace::PlayerSlot {
-                    player: player.uuid(),
-                    slot: i32::try_from(player.selected_slot(&*host).unwrap_or(0)).unwrap_or(0),
-                },
-                WirelessSlot::OffHand => ItemPlace::PlayerSlot {
-                    player: player.uuid(),
-                    slot: -106,
-                },
-            };
+            let place = wireless_place(player.uuid(), slot, selected);
             budget -= move_to_item(host, level, pos, &place, budget);
         }
     }
@@ -2350,6 +2383,42 @@ fn feedback(host: &mut dyn ServerHost, line: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Slice 7: every wireless slot class writes through `PlayerSlot` (the
+    /// slice-6 route whose writes persist in `player_tick_post`): the main
+    /// hand at the selected hotbar number, the off hand at -106, hotbar and
+    /// armor at their own numbers.
+    #[test]
+    fn wireless_send_places_are_player_slots_by_class() {
+        assert_eq!(
+            wireless_place(42, WirelessSlot::MainHand, 3),
+            ItemPlace::PlayerSlot {
+                player: 42,
+                slot: 3
+            }
+        );
+        assert_eq!(
+            wireless_place(42, WirelessSlot::OffHand, 3),
+            ItemPlace::PlayerSlot {
+                player: 42,
+                slot: -106
+            }
+        );
+        assert_eq!(
+            wireless_place(42, WirelessSlot::HotBar(5), 3),
+            ItemPlace::PlayerSlot {
+                player: 42,
+                slot: 5
+            }
+        );
+        assert_eq!(
+            wireless_place(42, WirelessSlot::Armor(102), 3),
+            ItemPlace::PlayerSlot {
+                player: 42,
+                slot: 102
+            }
+        );
+    }
 
     /// Slice 2: the site of "creating flux" is an obsidian click with a bedrock or flux-block
     /// base two below it (upstream's `EventHandler.onPlayerInteract`). The ids are the jar's and

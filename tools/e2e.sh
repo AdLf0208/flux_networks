@@ -934,4 +934,158 @@ echo "    sourceF: $srcF_line"; echo "    plugF: $plugF_line"; echo "    control
     || fail "controllerJ's buffer moved after the flip to 78: $ctrlJ_line (was $ctrlJ_before FE)"
 echo "WIRELESSCHARGING: holding a basic storage beside a joined controller charged it by whole 20000 FE inserts exactly as sourceJ lost (settled plug/controller buffers counted), the foreign network's source/plug/controller stayed at 16000000/0/0 FE, and flipping the player's wireless join to 78 charged from sourceF instead while controllerJ's buffer stood still"
 
-echo "PASS: redstone between bedrock or a flux block and obsidian becomes flux dust on a left-click (a stone base is refused, an empty press does nothing, 576 redstone gives 512 dust and leaves a stack), all seven carried shaped recipes craft with their declared id and count and consume their ingredients (two wrong patterns stay empty), the two storage upgrades and six config wipes craft with their declared ids and counts and consume their ingredients (four wrong patterns stay empty), an unlinked network moved nothing; joined, the plug drained the source at 120,000 FE/t, the network carried it two blocks to the point, the point filled the receiver, FE was conserved, a point on another network carried nothing, a full receiver refused more, breaking a device keeps its energy/settings (loaded 1234567 FE on network 4242 restored exactly, empty plain, wipe kept energy, upgrade summed six carried basics, and a joined controller kept network 4242 config-only through break and place), and a player holding a chargeable stack beside a joined controller gained whole item inserts exactly as the source lost them while a foreign-network controller beside them gained nothing"
+# ---- slice 7: wireless slot classes (hotbar excluding selected, armor, off hand) ----------
+# Same joined network 77 rig as WC (sourceJ/plugJ/controllerJ at z=20). Each
+# leg enables exactly one slot-class bit (modes: 9 = ENABLE|HOT_BAR,
+# 17 = ENABLE|ARMOR, 5 = ENABLE|OFF_HAND) against fresh basic-storage stacks
+# in distinct Inventory slots (hotbar 0 selected / 1, armor head 103,
+# off hand -106), and reads every slot's payload energy back parsed by slot
+# (`parse_carry.py slotenergy`), so a gain in the enabled slot must be exact
+# whole 20000 FE inserts, the other slots must gain exactly 0, and sourceJ's
+# loss must equal the enabled gain plus the settled plug/controller delta.
+
+ws_slot_energy() { # SLOT: the basic in that slot's payload energy (0 when none).
+    # Hotbar slots read from the Inventory list; armor.head (103) and the off
+    # hand (-106) save under the `equipment` compound at this pin (measured:
+    # the Inventory list holds slots 0..35 only), so they read from there.
+    local slot=$1 line path mode arg
+    case "$slot" in
+        103) path="equipment"; mode="equipenergy"; arg="head" ;;
+        -106) path="equipment"; mode="equipenergy"; arg="offhand" ;;
+        *) path="Inventory"; mode="slotenergy"; arg="$slot" ;;
+    esac
+    ctrl command "data get entity @s $path" >/dev/null
+    ctrl wait 6 >/dev/null
+    line=$(ctrl messages 12 | jq -r '.chat[]' | grep -m1 'has the following entity data' || true)
+    [ -n "$line" ] || fail "no /data get $path reply for the basic in slot $slot: $(ctrl messages 12 | jq -c .chat)"
+    echo "  slot $slot ($path): $line" >&2
+    eval "$(python3 "$PORT/tools/parse_carry.py" "$line" fluxnetworks:basic_flux_storage "$mode" "$arg")" \
+        || fail "no basic_flux_storage in slot $slot ($path $arg): $line"
+    [ "${ok:-0}" = 1 ] || fail "no basic_flux_storage in slot $slot ($path $arg): $line"
+    if [ "$energy" = none ]; then echo 0; else echo "$energy"; fi
+}
+ws_poll_gain() { # SLOT FROM: wait until that slot's stack exceeds FROM (echoes the new total)
+    local slot=$1 from=$2 tries=0 now
+    while [ "$tries" -lt 40 ]; do
+        ctrl wait 20 >/dev/null
+        now=$(ws_slot_energy "$slot")
+        if [ "$now" -gt "$from" ]; then echo "$now"; return; fi
+        tries=$((tries + 1))
+    done
+    fail "the stack in slot $slot stayed at $from FE through wireless charging"
+}
+# ws_devices PREFIX: snapshot sourceJ/plugJ/controllerJ energies into PREFIX_src/_plug/_ctrl
+ws_devices() {
+    local p=$1
+    eval "${p}_src=$(energy_of "$(info 8 100 20)")"
+    eval "${p}_plug=$(energy_of "$(info 9 100 20)")"
+    eval "${p}_ctrl=$(energy_of "$(info 11 100 20)")"
+}
+
+echo "== WS1: ENABLE|HOT_BAR only charges the non-selected hotbar stack while the selected stack gains exactly 0 =="
+ctrl command "clear @s fluxnetworks:basic_flux_storage" >/dev/null
+ctrl wait 6 >/dev/null
+ctrl command "item replace entity @s hotbar.0 with fluxnetworks:basic_flux_storage 1" >/dev/null
+ctrl command "item replace entity @s hotbar.1 with fluxnetworks:basic_flux_storage 1" >/dev/null
+ctrl wait 6 >/dev/null
+ctrl select 1 >/dev/null
+ctrl wait 4 >/dev/null
+[ "$(ctrl inventory | jq -r '.held.item // empty')" = "fluxnetworks:basic_flux_storage" ] \
+    || fail "the selected hotbar.0 basic is not held: $(ctrl inventory | jq -c '{held,hotbar}')"
+ctrl inventory | jq -e '[.hotbar[] | select(.slot == 1 and .item == "fluxnetworks:basic_flux_storage")] | length == 1' >/dev/null \
+    || fail "no basic in hotbar slot 1 before WS1: $(ctrl inventory | jq -c '{hotbar}')"
+ws_s0_before=$(ws_slot_energy 0)
+ws_s1_before=$(ws_slot_energy 1)
+echo "  selected slot 0 starts at $ws_s0_before FE; non-selected slot 1 starts at $ws_s1_before FE"
+ws_devices ws1_before
+say "fluxnetworks wireless 77 9"
+ctrl wait 10 >/dev/null
+ctrl messages 12 | jq -r '.chat[]' | grep -qx "Wireless charging set to network 77 mode 9." \
+    || fail "the wireless HOT_BAR command did not answer: $(ctrl messages 12 | jq -c .chat)"
+ws_poll_gain 1 "$ws_s1_before" >/dev/null
+wc_freeze
+ws_s0=$(ws_slot_energy 0); ws_s1=$(ws_slot_energy 1)
+ws_devices ws1_after
+ws1_s0_gain=$((ws_s0 - ws_s0_before)); ws1_s1_gain=$((ws_s1 - ws_s1_before))
+ws1_lost=$((ws1_before_src - ws1_after_src))
+ws1_settled_delta=$(( (ws1_after_plug + ws1_after_ctrl) - (ws1_before_plug + ws1_before_ctrl) ))
+echo "  HOT_BAR: slot1 +$ws1_s1_gain FE ($ws_s1_before -> $ws_s1), selected slot0 +$ws1_s0_gain FE ($ws_s0_before -> $ws_s0); sourceJ lost $ws1_lost FE; settled plugJ+controllerJ delta $ws1_settled_delta FE"
+[ "$ws1_s1_gain" -gt 0 ] || fail "the non-selected hotbar stack gained nothing under ENABLE|HOT_BAR"
+[ $((ws1_s1_gain % 20000)) -eq 0 ] || fail "the non-selected hotbar stack gained $ws1_s1_gain FE, not whole 20000 FE item inserts"
+[ "$ws1_s0_gain" -eq 0 ] || fail "the selected stack gained $ws1_s0_gain FE under ENABLE|HOT_BAR only (upstream excludes it)"
+[ "$ws1_lost" -eq $((ws1_s1_gain + ws1_s0_gain + ws1_settled_delta)) ] \
+    || fail "sourceJ lost $ws1_lost FE but the hotbar stacks gained $((ws1_s1_gain + ws1_s0_gain)) FE and $ws1_settled_delta FE settled in plugJ/controllerJ"
+if [ "$SELFTEST" = 1 ]; then
+    echo "  SELFTEST: expecting the non-selected hotbar stack to have gained nothing (this must fail)"
+    [ "$ws1_s1_gain" = 0 ] || fail "SELFTEST flipped: the non-selected hotbar stack gained $ws1_s1_gain FE under ENABLE|HOT_BAR, as it should"
+fi
+
+echo "== WS2: ENABLE|ARMOR only charges the armor-slot stack, hotbar stacks standing still =="
+# armor.head, not armor.feet: at this pin the item command's slot predicate
+# refuses a non-equippable stack in chest/legs/feet but takes anything in
+# the head slot (commands/items.rs equipment_slot_accepts), and head is a
+# real armor slot upstream (PlayerSlot 103).
+ctrl command "item replace entity @s armor.head with fluxnetworks:basic_flux_storage 1" >/dev/null
+ctrl wait 6 >/dev/null
+echo "  armor/offhand after placing: $(ctrl inventory | jq -c '{armor,offhand}')"
+ctrl inventory | jq -e '[.armor[] | select(.part == "head" and .item == "fluxnetworks:basic_flux_storage")] | length == 1' >/dev/null \
+    || fail "the basic did not land in armor.head: $(ctrl inventory | jq -c '{armor,offhand}')"
+ws_a_before=$(ws_slot_energy 103)
+ws_s0_before=$(ws_slot_energy 0); ws_s1_before=$(ws_slot_energy 1)
+echo "  armor slot 103 starts at $ws_a_before FE; hotbar slots at $ws_s0_before/$ws_s1_before FE"
+ws_devices ws2_before
+say "fluxnetworks wireless 77 17"
+ctrl wait 10 >/dev/null
+ctrl messages 12 | jq -r '.chat[]' | grep -qx "Wireless charging set to network 77 mode 17." \
+    || fail "the wireless ARMOR command did not answer: $(ctrl messages 12 | jq -c .chat)"
+ws_poll_gain 103 "$ws_a_before" >/dev/null
+wc_freeze
+ws_a=$(ws_slot_energy 103); ws_s0=$(ws_slot_energy 0); ws_s1=$(ws_slot_energy 1)
+ws_devices ws2_after
+ws2_a_gain=$((ws_a - ws_a_before)); ws2_s0_gain=$((ws_s0 - ws_s0_before)); ws2_s1_gain=$((ws_s1 - ws_s1_before))
+ws2_lost=$((ws2_before_src - ws2_after_src))
+ws2_settled_delta=$(( (ws2_after_plug + ws2_after_ctrl) - (ws2_before_plug + ws2_before_ctrl) ))
+echo "  ARMOR: slot103 +$ws2_a_gain FE ($ws_a_before -> $ws_a); hotbar slot0 +$ws2_s0_gain FE, slot1 +$ws2_s1_gain FE; sourceJ lost $ws2_lost FE; settled delta $ws2_settled_delta FE"
+[ "$ws2_a_gain" -gt 0 ] || fail "the armor-slot stack gained nothing under ENABLE|ARMOR"
+[ $((ws2_a_gain % 20000)) -eq 0 ] || fail "the armor-slot stack gained $ws2_a_gain FE, not whole 20000 FE item inserts"
+[ "$ws2_s0_gain" -eq 0 ] || fail "the selected hotbar stack gained $ws2_s0_gain FE under ENABLE|ARMOR only"
+[ "$ws2_s1_gain" -eq 0 ] || fail "the non-selected hotbar stack gained $ws2_s1_gain FE under ENABLE|ARMOR only"
+[ "$ws2_lost" -eq $((ws2_a_gain + ws2_settled_delta)) ] \
+    || fail "sourceJ lost $ws2_lost FE but the armor stack gained $ws2_a_gain FE and $ws2_settled_delta FE settled in plugJ/controllerJ"
+if [ "$SELFTEST" = 1 ]; then
+    echo "  SELFTEST: expecting the armor stack to have gained nothing (this must fail)"
+    [ "$ws2_a_gain" = 0 ] || fail "SELFTEST flipped: the armor stack gained $ws2_a_gain FE under ENABLE|ARMOR, as it should"
+fi
+
+echo "== WS3: ENABLE|OFF_HAND only — the off-hand stack's first in-game observation =="
+ctrl command "item replace entity @s weapon.offhand with fluxnetworks:basic_flux_storage 1" >/dev/null
+ctrl wait 6 >/dev/null
+echo "  armor/offhand after placing: $(ctrl inventory | jq -c '{armor,offhand}')"
+ws_o_before=$(ws_slot_energy -106)
+ws_a_before=$(ws_slot_energy 103)
+echo "  off-hand slot -106 starts at $ws_o_before FE; armor slot 103 at $ws_a_before FE"
+ws_devices ws3_before
+say "fluxnetworks wireless 77 5"
+ctrl wait 10 >/dev/null
+ctrl messages 12 | jq -r '.chat[]' | grep -qx "Wireless charging set to network 77 mode 5." \
+    || fail "the wireless OFF_HAND command did not answer: $(ctrl messages 12 | jq -c .chat)"
+ws_poll_gain -106 "$ws_o_before" >/dev/null
+wc_freeze
+ws_o=$(ws_slot_energy -106); ws_a=$(ws_slot_energy 103)
+ws_devices ws3_after
+ws3_o_gain=$((ws_o - ws_o_before)); ws3_a_gain=$((ws_a - ws_a_before))
+ws3_lost=$((ws3_before_src - ws3_after_src))
+ws3_settled_delta=$(( (ws3_after_plug + ws3_after_ctrl) - (ws3_before_plug + ws3_before_ctrl) ))
+echo "  OFF_HAND: slot-106 +$ws3_o_gain FE ($ws_o_before -> $ws_o); armor slot103 +$ws3_a_gain FE; sourceJ lost $ws3_lost FE; settled delta $ws3_settled_delta FE"
+[ "$ws3_o_gain" -gt 0 ] || fail "the off-hand stack gained nothing under ENABLE|OFF_HAND (first observation)"
+[ $((ws3_o_gain % 20000)) -eq 0 ] || fail "the off-hand stack gained $ws3_o_gain FE, not whole 20000 FE item inserts"
+[ "$ws3_a_gain" -eq 0 ] || fail "the armor stack gained $ws3_a_gain FE under ENABLE|OFF_HAND only"
+[ "$ws3_lost" -eq $((ws3_o_gain + ws3_settled_delta)) ] \
+    || fail "sourceJ lost $ws3_lost FE but the off-hand stack gained $ws3_o_gain FE and $ws3_settled_delta FE settled in plugJ/controllerJ"
+if [ "$SELFTEST" = 1 ]; then
+    echo "  SELFTEST: expecting the off-hand stack to have gained nothing (this must fail)"
+    [ "$ws3_o_gain" = 0 ] || fail "SELFTEST flipped: the off-hand stack gained $ws3_o_gain FE under ENABLE|OFF_HAND, as it should"
+fi
+echo "WIRELESSSLOTS: ENABLE|HOT_BAR charged the non-selected hotbar stack by whole 20000 FE inserts while the selected stack gained exactly 0, ENABLE|ARMOR charged the armor-head stack while both hotbar stacks stood still, and ENABLE|OFF_HAND charged the off-hand stack (its first in-game observation), each gain exactly sourceJ's loss minus the settled plug/controller delta"
+
+echo "PASS: redstone between bedrock or a flux block and obsidian becomes flux dust on a left-click (a stone base is refused, an empty press does nothing, 576 redstone gives 512 dust and leaves a stack), all seven carried shaped recipes craft with their declared id and count and consume their ingredients (two wrong patterns stay empty), the two storage upgrades and six config wipes craft with their declared ids and counts and consume their ingredients (four wrong patterns stay empty), an unlinked network moved nothing; joined, the plug drained the source at 120,000 FE/t, the network carried it two blocks to the point, the point filled the receiver, FE was conserved, a point on another network carried nothing, a full receiver refused more, breaking a device keeps its energy/settings (loaded 1234567 FE on network 4242 restored exactly, empty plain, wipe kept energy, upgrade summed six carried basics, and a joined controller kept network 4242 config-only through break and place), a player holding a chargeable stack beside a joined controller gained whole item inserts exactly as the source lost them while a foreign-network controller beside them gained nothing, and wireless slot classes charged the non-selected hotbar, armor and off-hand stacks exactly while the selected stack gained nothing under HOT_BAR only"

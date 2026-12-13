@@ -21,6 +21,14 @@ Modes (the third argument):
     energyonly                  slice 6: report the payload energy of the first
                                 stack of the item (none when it carries no payload);
                                 ok when the item is in the inventory at all
+    slotenergy <slot>           slice 7: report the payload energy of the item in
+                                that Inventory slot number (hotbar 0..8); ok when
+                                that slot holds it
+    equipenergy <part>          slice 7: report the payload energy of the item in
+                                that `equipment` compound part (head, offhand);
+                                ok when that part holds it. At this pin the
+                                player's armor/off hand save under `equipment`,
+                                not the Inventory list (save.rs player_tag)
 
 Prints shell assignments (ok=, energy=, network=, stored_energy=, has_config=) and
 exits 0 only when the expectation holds, so the assertion can fail.
@@ -89,6 +97,36 @@ def segment(line, item):
     return ""
 
 
+def top_level_slot(entry):
+    """The entry's own top-level `Slot:` number (e.g. `Slot:-106b`), or None."""
+    depth, index, quoted = 0, 0, False
+    while index < len(entry):
+        char = entry[index]
+        if quoted:
+            quoted = char != '"'
+            index += 1
+            continue
+        if char == '"':
+            quoted = True
+        elif char == "{":
+            depth += 1
+        elif char == "}":
+            depth -= 1
+        elif depth == 1 and entry.startswith("Slot:", index):
+            match = re.match(r"Slot:\s*(-?\d+)b?", entry[index:])
+            return int(match.group(1)) if match else None
+        index += 1
+    return None
+
+
+def segment_in_slot(line, item, slot):
+    """The SNBT entry of `item` in Inventory slot `slot`, or ""."""
+    for entry in list_elements(line):
+        if top_level_id(entry) == item and top_level_slot(entry) == slot:
+            return entry
+    return ""
+
+
 def balanced(text, start):
     """The `{...}` block starting at `start` (which must point at `{`)."""
     depth = 0
@@ -144,6 +182,21 @@ def main(argv):
     elif mode == "energyonly":
         want_energy = want_network = None
         ok = bool(entry)
+    elif mode == "slotenergy":
+        want_energy = want_network = None
+        entry = segment_in_slot(line, item, int(argv[3]))
+        payload = named_block(entry, "minecraft:block_entity_data")
+        energy = number(payload, "energy")
+        has_payload = payload is not None
+        ok = bool(entry)
+    elif mode == "equipenergy":
+        want_energy = want_network = None
+        match = re.search(rf'(?:^|[,{{])\s*"?{re.escape(argv[3])}"?:\s*{{', line)
+        entry = balanced(line, match.end() - 1) if match else ""
+        payload = named_block(entry, "minecraft:block_entity_data")
+        energy = number(payload, "energy")
+        has_payload = payload is not None
+        ok = bool(entry) and top_level_id(entry) == item
     elif mode == "config":
         want_energy, want_network = None, int(argv[3])
         ok = (has_payload and has_config and network == want_network

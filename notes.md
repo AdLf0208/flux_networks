@@ -1691,18 +1691,166 @@ Skills: superpowers/using-superpowers, writing-plans, test-driven-development, s
 Package: `fluxnetworks.hmod`, **164,869 B**, sha256
 `8e47007722b2f276506ae5b04ef2ed3d69a7938e75b1bca2095e2ac2703d4255`.
 
+## Slice 7 — wireless slot classes: hotbar (excluding selected), armor, off-hand observed (0.2.8)
+
+**Pin:** Horizon `11cd4438f756aa5ed1fb90802dfde0cf7a9e38be` + horizon-mixins
+`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`, `package_format` 6, `content_api` "0.2".
+**Version 0.2.8.** Class `content`, tier `machines`, licence MIT rank 0, unchanged.
+No publishing in this slice (0.2.7 was just published, PR #2064).
+
+### Gate first (upstream slot bits + pin reads, before any edit)
+
+Evidence: `ports/_shared/evidence/fluxnetworks/wirelessslots/gate.md`.
+Upstream (`SonarSonic/Flux-Networks` 1.21 @ `ea8b6e0cf708098ab2f02bf5c3d5c1f0ed2a1f5f`,
+shallow clone read this slice, deleted after the gate): `WirelessType`
+ordinals are the bits — ENABLE 1, MAIN_HAND 2, OFF_HAND 4, HOT_BAR 8,
+ARMOR 16, CURIOS 32, INVENTORY 64 with `isActivated` always false for
+INVENTORY (`WirelessType.java:7-27`). Handler order in
+`FluxControllerHandler.updatePlayers` is main, off, hotbar, armor, curios
+(`:131`, `:150`, `:153`, `:161`, `:164`); HOT_BAR iterates
+`items.subList(0, selectionSize)` with validator "non-empty and not the
+selected stack (or selected empty)" (`:153-160`); ARMOR iterates
+`inventory.armor` (`:161-163`). Pin surfaces at 11cd443, measured per
+part in the gate: `PlayerRef::selected_slot` (already used by the slice-6
+send), `ItemPlace::PlayerSlot` hotbar 0..9, armor 100..=103 and off-hand
+-106 (SDK `item_place.rs:24-26`), `/data get` readback — all present;
+curios has no SDK surface (only example `curios:ring` strings), so
+CURIOS is `blocked(no-curio-surface)`.
+
+### What changed
+
+| File | Change |
+|---|---|
+| `src/runtime.rs` | `WirelessSlot::HotBar(i32)` / `Armor(i32)` with validating constructors (0..=8, 100..=103 feet-to-head), `ARMOR_SLOTS`, and `wireless_player_slots` resolving a setting to its stacks in upstream order with the selected hotbar slot excluded — 2 tests |
+| `src/lib.rs` | sample and send iterate the resolved slots: hands keep their proved reads/places, hotbar/armor read by `PlayerSlot` at the level pass and write by `PlayerSlot` in `player_tick_post` (`wireless_place`, `player_selected_number`) — 1 glue test; send route unchanged (`player_tick_post` + `PlayerSlot`, never by-UUID hand places) |
+| `tools/parse_carry.py`, `tools/e2e.sh` | `slotenergy`/`equipenergy` parse modes; WS1-WS3 phases after WC2 (one slot-class bit at a time, every stack read back parsed by slot, exact source conservation) |
+| `horizon-mod.toml`, `Cargo.toml` | 0.2.7 -> **0.2.8** (description now names wireless charging) |
+
+### Harness iterations (recorded, not hidden)
+
+Three failed main legs before the pass, none a product defect:
+
+1. `armor.feet` placement landed nothing (ctl armor all null): the pin's
+   item-command predicate (`slot_set_by_command` /
+   `equipment_slot_accepts`, `commands/items.rs:605-653`) refuses a
+   non-equippable stack in chest/legs/feet but takes anything in the head
+   slot, so the leg now equips `armor.head` — a real armor slot
+   (PlayerSlot 103) that upstream's armor iteration includes.
+2. The head stack was invisible to `/data get Inventory`: at this pin the
+   player's armor and off hand save under the separate `equipment`
+   compound (`save.rs player_tag` lists only slots 0..35 in Inventory),
+   so WS2/WS3 read back `equipment.head` / `equipment.offhand` parsed by
+   `parse_carry.py equipenergy`. The first WS2 attempt's slot reader also
+   masked an absent slot as 0 FE (missing `ok` check); both fixed.
+3. One invocation used a port-relative e2e path the slot guard resolved
+   from the campaign root (`EXIT:127`, `e2e-launcher-pathfix.log`);
+   the `bash ports/fluxnetworks/tools/e2e.sh` form is the repair.
+
+### TDD and ladder
+
+Runtime red first: the new slot rules failed to compile (39 errors,
+`red-test.log`, TEST_EXIT:101, forwarded slot 7), then the glue place
+test red the same way (`glue-red.log`, TEST_EXIT:101). Final bytes:
+**69 passed** (was 66), clippy `-D warnings` clean (forwarded,
+`final-test-clippy.log`). Fmt: the forwarded `cargo fmt --check` failed
+(`fmt-check-forwarded.log`, FMT_EXIT:1), so `cargo fmt` ran as one direct
+local run (slice-5/6 precedent, `fmt-direct.log`), then the forwarded
+`--check` passed (FMT_EXIT:0). Package built twice byte-identical in one
+local lease and delivered to the port root: **166,803 B**, sha256
+`f84b52b11243635ef235c358cfd7edba991aecc0f35017d86a46f547e19ae6e2`, 135
+entries, no packed `Cargo.lock`; `check` exit 0 and `fits` against the
+pin build exit 0 (`11cd443 made for`, `check-fits.log`) — fits against
+today's moved nightly (`f1bb66f`, 2 unrelated items changed since the
+pin) is recorded separately in `fits-nightly.log` and is not this
+slice's pin. Carry `--check` shows only the 7 known loot DIFFs
+(`carry-check.log`). Routing per step: `BUILD_LOCAL` unset forwarded
+first for test/clippy/fmt-check/check/fits; the two package builds local
+because a forwarded build lands in the remote `target/` and does not
+pull the `.hmod` back (measured slice 4); e2e legs local on the launcher
+export (`~/.cache/horizon-e2e`, native-11cd443-a5846637da13).
+
+### In-game proof (launcher-built game, native-11cd443-a5846637da13)
+
+Evidence `ports/_shared/evidence/fluxnetworks/wirelessslots/` (copy in
+`ports/_shared/evidence/fluxnetworks-e2e/e2e-wirelessslots-launcher.log`):
+main leg **PASS + EXIT:0**, unmodded control **FAIL + EXIT:1**,
+`SELFTEST=1` **FAIL + EXIT:1**. Verbatim WS lines from the PASS leg:
+
+```
+  HOT_BAR: slot1 +220000 FE (0 -> 220000), selected slot0 +0 FE (0 -> 0); sourceJ lost 220000 FE; settled plugJ+controllerJ delta 0 FE
+  ARMOR: slot103 +220000 FE (0 -> 220000); hotbar slot0 +0 FE, slot1 +0 FE; sourceJ lost 220000 FE; settled delta 0 FE
+  OFF_HAND: slot-106 +200000 FE (0 -> 200000); armor slot103 +0 FE; sourceJ lost 200000 FE; settled delta 0 FE
+```
+
+Each WS leg
+enables exactly one class bit (modes 9, 17 and 5) against fresh
+basic-storage stacks: the enabled stack gains whole 20,000 FE item
+inserts parsed back by slot, every other stack gains exactly 0, and
+sourceJ's loss equals the enabled gain plus the settled
+plug+controller delta (0 in these runs, the controller buffer already
+full from WC). WC1/WC2 (main hand, joined gain +220,000/+200,000 FE,
+foreign network still), CB1-CB2, BK1-BK4, the recipetypes legs and the
+transfer legs (`source: -720000 FE in 6 ticks; receiver: +720000 FE`)
+are green in the same run. The SELFTEST leg flips at the slice-2
+stone-base assertion (script order), as before; WS1/WS2/WS3 each carry
+their own flipped slot-bit expectation behind it.
+
+### Coverage (slice 6's slot-class rows, resolved)
+
+| Family | State | Where |
+|---|---|---|
+| main-hand charging | **tested** | slice 6 WC1/WC2, green again same run |
+| off-hand charging | **tested** | WS3: ENABLE\|OFF_HAND, off-hand stack +200,000 FE parsed, armor +0, source exact (first in-game observation) |
+| hotbar excluding selected | **tested** | WS1: ENABLE\|HOT_BAR slot1 +220,000 FE parsed, selected slot0 exactly 0, source exact |
+| armor slots | **tested** | WS2: ENABLE\|ARMOR head slot (103) +220,000 FE parsed, both hotbar stacks exactly 0, source exact; product iterates 100..103, harness equips the head slot (deviation below) |
+| curios slots | `blocked(no-curio-surface)` | no Curios slot enumeration/place provider in the 11cd443 SDK (gate.md grep); CURIOS bit stays unported |
+| main inventory (slots 9..35) | **not ported, upstream-faithful** | upstream never activates INVENTORY (`WirelessType.java:22-27`); this port resolves no inventory slots either |
+
+### Deviations
+
+1. **The armor leg equips the head slot.** The product iterates all four
+   armor slots (100..103) in upstream order; only the harness's command
+   placement is constrained: `/item replace ... armor.feet` with a
+   non-equippable basic-storage stack is refused by the pin's equipment
+   predicate, while `armor.head` takes any stack. A foreign equippable
+   item in feet/legs/chest charges through the same code.
+2. **Armor/off-hand readback reads the `equipment` compound**, where this
+   pin saves those slots (`save.rs player_tag`), not the Inventory list.
+   Harness-only; the product's `PlayerSlot` numbers are the SDK's
+   documented 100..103 / -106.
+3. **Sampling hotbar/armor reads by `PlayerSlot` at the level pass**,
+   where slice 6 proved hand reads. The demand those reads produce is
+   what fills the controller buffer, so the WS legs prove them in game
+   (a missed stack would sample 0 and never charge).
+4. Curios remain `blocked(no-curio-surface)` and the wireless setting
+   remains the slice-6 in-memory command table (not persisted); neither
+   changed by this slice.
+
+### Changelog for 0.2.8
+
+> Wireless slot classes: a joined controller now also charges the
+> non-selected hotbar slots (the selected stack is excluded, exactly as
+> upstream) when HOT_BAR is on, the four armor slots when ARMOR is on,
+> and the off hand gets its first in-game proof alongside the main hand.
+> Each class is proven in game with parsed before/after payload energy
+> and exact source conservation, one bit at a time. Curios slots stay
+> blocked (no curios surface at this pin). Package 166803 B, sha256
+> f84b52b11243635ef235c358cfd7edba991aecc0f35017d86a46f547e19ae6e2,
+> check and fits (pin) exit 0, verify-sdk-package 1/1, 69 tests.
+
+Skills: superpowers/using-superpowers, writing-plans, test-driven-development, systematic-debugging, verification-before-completion; BeautifulRust/rust-best-practices
+
+Package: `fluxnetworks.hmod`, **166,803 B**, sha256
+`f84b52b11243635ef235c358cfd7edba991aecc0f35017d86a46f547e19ae6e2`.
+
 ## Next slice
 
-Wireless slot classes: hotbar (excluding the selected slot) and armor,
-completing upstream's `WirelessType` list for this port (curios do not
-exist at this pin). It fits the `machines` tier — the send/sample loops
-already iterate slot classes, and the two reads they need now exist in
-the pin: the selected slot (`player.selected_slot`, already used for the
-main-hand send place) for the hotbar exclusion, and `PlayerSlot` armor
-numbers 100-103 for armor. Gate: measure those two reads per part first —
-absent -> `blocked(<symbol>)` with 0.2.7 green. In-game assertion if the
-gate opens: with mode ENABLE|HOT_BAR only, a chargeable stack in a
-non-selected hotbar slot gains exact FE from the joined source while the
-selected stack gains nothing (the differential upstream's validator
-draws); with mode ENABLE|ARMOR, a chargeable stack in an armor slot
-gains the same way, and the off-hand leg gets its in-game observation.
+Persist the per-player wireless setting (`FluxPlayerData` parity): today
+`/fluxnetworks wireless` writes an in-memory table that a relaunch
+forgets (slice 6 deviation 5). Gate first on a world-file surface at the
+pin (the solcarrot foods.tsv precedent: a per-world file keyed by player
+UUID, loaded at world lifecycle, is the shape to measure). In-game
+assertion: join wireless to a network in mode ENABLE|MAIN_HAND, confirm
+a held stack charges, relaunch the same world, and the held stack
+charges again with no wireless command re-issued — while a second
+player profile that never set a mode gains exactly 0.

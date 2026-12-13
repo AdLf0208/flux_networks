@@ -646,26 +646,55 @@ pub const WIRELESS_ENABLE: i32 = 1;
 pub const WIRELESS_MAIN_HAND: i32 = 2;
 /// The off-hand stack.
 pub const WIRELESS_OFF_HAND: i32 = 4;
-/// Hotbar slots other than the selected one (declared, not ported).
+/// Hotbar slots other than the selected one.
 pub const WIRELESS_HOT_BAR: i32 = 8;
-/// Armour slots (declared, not ported).
+/// Armour slots.
 pub const WIRELESS_ARMOR: i32 = 16;
 
-/// A slot class wireless charging may fill (the two this port serves).
+/// The armour `PlayerSlot` numbers, feet to head.
+pub const ARMOR_SLOTS: [i32; 4] = [100, 101, 102, 103];
+
+/// A slot class wireless charging may fill. Curios (`blocked(no-curio-
+/// surface)` at this pin) and the main inventory (never activated upstream)
+/// have no variant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WirelessSlot {
     /// The selected stack.
     MainHand,
     /// The off-hand stack.
     OffHand,
+    /// One hotbar slot by its `PlayerSlot` number (0..=8).
+    HotBar(i32),
+    /// One armour slot by its `PlayerSlot` number (100..=103).
+    Armor(i32),
 }
 
 impl WirelessSlot {
+    /// A hotbar slot, when `slot` is one (0..=8).
+    pub const fn hotbar(slot: i32) -> Option<Self> {
+        if slot >= 0 && slot <= 8 {
+            Some(Self::HotBar(slot))
+        } else {
+            None
+        }
+    }
+
+    /// An armour slot, when `slot` is one (100..=103, feet to head).
+    pub const fn armor(slot: i32) -> Option<Self> {
+        if matches!(slot, 100..=103) {
+            Some(Self::Armor(slot))
+        } else {
+            None
+        }
+    }
+
     /// The `WirelessType` bit that enables this slot.
     pub const fn bit(self) -> i32 {
         match self {
             Self::MainHand => WIRELESS_MAIN_HAND,
             Self::OffHand => WIRELESS_OFF_HAND,
+            Self::HotBar(_) => WIRELESS_HOT_BAR,
+            Self::Armor(_) => WIRELESS_ARMOR,
         }
     }
 }
@@ -700,6 +729,29 @@ impl WirelessSetting {
             && self.mode & WIRELESS_ENABLE != 0
             && self.mode & slot.bit() != 0
     }
+}
+
+/// The stacks `setting` lets a controller on `controller_network` charge
+/// for one player, in upstream handler order (main, off, hotbar, armor):
+/// the selected hotbar slot drops out of the hotbar class, and a selected
+/// value outside 0..=8 (upstream's empty-selected case) excludes nothing.
+#[must_use]
+pub fn wireless_player_slots(
+    setting: &WirelessSetting,
+    controller_network: i32,
+    selected_slot: i32,
+) -> Vec<WirelessSlot> {
+    let mut slots = vec![WirelessSlot::MainHand, WirelessSlot::OffHand];
+    slots.extend((0..=8).filter_map(WirelessSlot::hotbar));
+    slots.extend(
+        ARMOR_SLOTS
+            .iter()
+            .filter_map(|slot| WirelessSlot::armor(*slot)),
+    );
+    slots.retain(|slot| {
+        *slot != WirelessSlot::HotBar(selected_slot) && setting.charges(controller_network, *slot)
+    });
+    slots
 }
 
 /// How much one chargeable stack can still take of an `offer`: its room,
@@ -1625,6 +1677,113 @@ mod tests {
         assert_eq!(wireless_phase(6), WirelessPhase::Sample);
         assert_eq!(wireless_phase(-2), WirelessPhase::Sample);
         assert_eq!(wireless_phase(-1), WirelessPhase::Idle);
+    }
+
+    /// Slice 7: HOT_BAR alone charges hotbar slots other than the selected
+    /// one (upstream's validator, FluxControllerHandler:153-160) — not the
+    /// selected stack, not the hands, not armor.
+    #[test]
+    fn a_hotbar_only_setting_charges_non_selected_hotbar_slots_only() {
+        let hotbar_only = WirelessSetting {
+            network: 77,
+            mode: WIRELESS_ENABLE | WIRELESS_HOT_BAR,
+        };
+        assert!(hotbar_only.charges(77, WirelessSlot::HotBar(1)));
+        assert!(hotbar_only.charges(77, WirelessSlot::HotBar(8)));
+        assert!(
+            !hotbar_only.charges(77, WirelessSlot::MainHand),
+            "the selected stack is the main hand's class, not hotbar's"
+        );
+        assert!(!hotbar_only.charges(77, WirelessSlot::OffHand));
+        assert!(!hotbar_only.charges(77, WirelessSlot::Armor(100)));
+        assert!(
+            !hotbar_only.charges(78, WirelessSlot::HotBar(1)),
+            "a foreign network"
+        );
+        assert_eq!(WirelessSlot::hotbar(0), Some(WirelessSlot::HotBar(0)));
+        assert_eq!(WirelessSlot::hotbar(8), Some(WirelessSlot::HotBar(8)));
+        assert_eq!(WirelessSlot::hotbar(9), None, "past the hotbar");
+        assert_eq!(WirelessSlot::hotbar(-1), None);
+    }
+
+    /// Slice 7: the slots a setting resolves to, in upstream handler order
+    /// (main, off, hotbar, armor), with the selected hotbar slot excluded
+    /// and an out-of-range selected value excluding nothing (upstream's
+    /// selected-empty case).
+    #[test]
+    fn wireless_slots_resolve_in_upstream_order_excluding_selected() {
+        let all = WirelessSetting {
+            network: 77,
+            mode: WIRELESS_ENABLE
+                | WIRELESS_MAIN_HAND
+                | WIRELESS_OFF_HAND
+                | WIRELESS_HOT_BAR
+                | WIRELESS_ARMOR,
+        };
+        assert_eq!(
+            wireless_player_slots(&all, 77, 0),
+            vec![
+                WirelessSlot::MainHand,
+                WirelessSlot::OffHand,
+                WirelessSlot::HotBar(1),
+                WirelessSlot::HotBar(2),
+                WirelessSlot::HotBar(3),
+                WirelessSlot::HotBar(4),
+                WirelessSlot::HotBar(5),
+                WirelessSlot::HotBar(6),
+                WirelessSlot::HotBar(7),
+                WirelessSlot::HotBar(8),
+                WirelessSlot::Armor(100),
+                WirelessSlot::Armor(101),
+                WirelessSlot::Armor(102),
+                WirelessSlot::Armor(103),
+            ]
+        );
+        let hotbar_only = WirelessSetting {
+            network: 77,
+            mode: WIRELESS_ENABLE | WIRELESS_HOT_BAR,
+        };
+        assert_eq!(
+            wireless_player_slots(&hotbar_only, 77, 4),
+            (0..9)
+                .filter(|slot| *slot != 4)
+                .map(WirelessSlot::HotBar)
+                .collect::<Vec<_>>(),
+            "selected slot 4 drops out, the rest stay in order"
+        );
+        assert_eq!(
+            wireless_player_slots(&hotbar_only, 77, -1).len(),
+            9,
+            "no selected slot excludes nothing"
+        );
+        assert_eq!(
+            wireless_player_slots(&hotbar_only, 78, 0),
+            vec![],
+            "a foreign network resolves to nothing"
+        );
+        let armor_only = WirelessSetting {
+            network: 77,
+            mode: WIRELESS_ENABLE | WIRELESS_ARMOR,
+        };
+        assert_eq!(
+            wireless_player_slots(&armor_only, 77, 0),
+            vec![
+                WirelessSlot::Armor(100),
+                WirelessSlot::Armor(101),
+                WirelessSlot::Armor(102),
+                WirelessSlot::Armor(103),
+            ],
+            "armor is the feet-to-head PlayerSlot numbers"
+        );
+        assert_eq!(WirelessSlot::armor(100), Some(WirelessSlot::Armor(100)));
+        assert_eq!(WirelessSlot::armor(103), Some(WirelessSlot::Armor(103)));
+        assert_eq!(WirelessSlot::armor(99), None, "before the armor slots");
+        assert_eq!(WirelessSlot::armor(104), None, "past the armor slots");
+        assert_eq!(
+            wireless_player_slots(&WirelessSetting::default(), 77, 0),
+            vec![],
+            "the default setting resolves to nothing"
+        );
     }
 
     /// The storage items' own energy buffers (the slice-6 deviation the
