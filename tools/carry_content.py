@@ -247,7 +247,10 @@ def main() -> int:
             f"data/{NS}/tags/item/storage.json",
             read(jar, f"data/{NS}/tags/item/storage.json"),
         )
-        tools = sorted(BLOCKS)
+        # Tag values in the minecraft namespace need the full id: a bare name
+        # resolves to minecraft:<name>, which drops nothing (slice 4 measured:
+        # requires_tool blocks with bare tag values dropped {} on a pickaxe break).
+        tools = sorted(f"{NS}:{name}" for name in BLOCKS)
         put_json(
             "data/minecraft/tags/block/mineable/pickaxe.json", {"values": tools}
         )

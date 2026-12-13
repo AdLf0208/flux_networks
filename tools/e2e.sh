@@ -524,4 +524,219 @@ echo "  source: $full_source -> $after_full_source"
 [ "$(energy_of "$after_full_source")" = "$(energy_of "$full_source")" ] \
     || fail "the source drained into a network with nothing to fill: $after_full_source"
 
-echo "PASS: redstone between bedrock or a flux block and obsidian becomes flux dust on a left-click (a stone base is refused, an empty press does nothing, 576 redstone gives 512 dust and leaves a stack), all seven carried shaped recipes craft with their declared id and count and consume their ingredients (two wrong patterns stay empty), the two storage upgrades and six config wipes craft with their declared ids and counts and consume their ingredients (four wrong patterns stay empty), an unlinked network moved nothing; joined, the plug drained the source at 120,000 FE/t, the network carried it two blocks to the point, the point filled the receiver, FE was conserved, a point on another network carried nothing, and a full receiver refused more"
+# ---- slice 4: breaking a device keeps its energy/settings (gap 7) --------------------------
+# A survival break (the block_drops path does not fire for a creative break) drops an item
+# carrying the device's saved compound as minecraft:block_entity_data plus the slice-3
+# crafting components; placing it restores the same FE and network, read back through
+# /fluxnetworks info. An untouched device drops plain. A wipe keeps a storage's energy with
+# its configuration gone; an upgrade sums the six carried basics of the jar pattern
+# (bbb / g g / bbb: six storage, two glass panes, empty centre) into the herculean.
+
+priority_of() { sed -nE 's/.*priority (-?[0-9]+)[,)].*/\1/p' <<<"$1"; }
+# set_priority X Y Z WANT_EFFECTIVE: the storage's effective priority is its user's minus
+# 1,000,000, which is what the readout prints.
+set_priority() { # X Y Z USER WANT_EFFECTIVE
+    local line
+    say "fluxnetworks priority $4 $1 $2 $3"
+    for _ in $(seq 1 10); do
+        line=$(info "$1" "$2" "$3")
+        if [ "$(priority_of "$line")" = "$5" ]; then
+            echo "  priority($1,$2,$3) = $line"
+            return
+        fi
+        say "fluxnetworks priority $4 $1 $2 $3"
+    done
+    fail "could not set $1,$2,$3 priority to $4 (effective $5): $line"
+}
+in_count() { ctrl inventory | jq -r --arg i "$1" '.counts[$i] // 0'; }
+# bk_break X Y Z: survival-break the block as the player, pickaxe in hand, from two blocks
+# west; the drop is collected by stepping onto its cell.
+bk_break() { # X Y Z
+    ctrl close >/dev/null 2>&1 || true
+    ctrl command "gamemode survival" >/dev/null
+    # No `clear @s`: BK4 breaks eight devices in a row and keeps every carried drop.
+    ctrl wait 6 >/dev/null
+    local attempt reply=""
+    for attempt in 1 2 3; do
+        block_name "$1" "$2" "$3" >/dev/null
+        [ "$(block_name "$1" "$2" "$3")" = "minecraft:air" ] && break
+        ctrl command "tp @s $(($1 - 2)).5 100 $3.5" >/dev/null
+        ctrl wait 6 >/dev/null
+        ctrl command "item replace entity @s hotbar.0 with minecraft:iron_pickaxe" >/dev/null
+        ctrl wait 4 >/dev/null
+        ctrl select 1 >/dev/null
+        ctrl wait 2 >/dev/null
+        ctrl look-at-block "$1" "$2" "$3" >/dev/null 2>&1 || true
+        ctrl wait 2 >/dev/null
+        if reply=$(ctrl break "$1" "$2" "$3" 2>&1); then
+            ctrl wait 10 >/dev/null
+            [ "$(block_name "$1" "$2" "$3")" = "minecraft:air" ] && break
+        fi
+        echo "  bk_break attempt $attempt at $1,$2,$3 refused: $(tr -d '\n' <<<"$reply" | cut -c1-240)" >&2
+        ctrl wait 10 >/dev/null
+    done
+    [ "$(block_name "$1" "$2" "$3")" = "minecraft:air" ] \
+        || fail "the block at $1,$2,$3 is '$(block_name "$1" "$2" "$3")' after the break, expected air (inventory: $(ctrl inventory | jq -c '{hotbar,main}'))"
+    # Collect the drop: walk to it (`ctl collect`), then stand on its cell as the fallback.
+    ctrl collect 8 >/dev/null 2>&1 || true
+    ctrl wait 10 >/dev/null
+    ctrl tp "$1.5" 100 "$3.5" >/dev/null
+    ctrl wait 20 >/dev/null
+    if ! ctrl inventory | jq -e '[.hotbar[], .main[] | select(.item != null)] | length >= 2' >/dev/null; then
+        echo "  items near $1,$2,$3 after break: $(ctrl entities 12 item | jq -c '[.entities[] | select(.item)] | map({pos, item})')" >&2
+    fi
+}
+# bk_parse ITEM MODE [ARGS]: the newest /data get Inventory reply, parsed exactly.
+bk_parse() { # ITEM MODE [ARGS...]
+    local item=$1 line
+    shift
+    ctrl command "data get entity @s Inventory" >/dev/null
+    ctrl wait 6 >/dev/null
+    line=$(ctrl messages 12 | jq -r '.chat[]' | grep -m1 'has the following entity data' || true)
+    [ -n "$line" ] || fail "no /data get reply for the carried $item: $(ctrl messages 12 | jq -c .chat)"
+    echo "  $line" >&2
+    eval "$(python3 "$PORT/tools/parse_carry.py" "$line" "$item" "$@")" \
+        || fail "the carried $item did not parse as $*: $line"
+    [ "${ok:-0}" = 1 ] || fail "the carried $item did not parse as $*: $line"
+    echo "  carried $item: energy=$energy network=$network stored_energy=$stored_energy has_config=$has_config block_entity_data=$has_block_entity_data"
+}
+# bk_hold_carried ITEM: get the carried stack into the hotbar and select it (ctl place
+# places from the hotbar only), copying the game's own stack with `item ... from`.
+bk_hold_carried() { # ITEM
+    local item=$1 slot
+    if ! ctrl inventory | jq -e --arg i "$item" '[.hotbar[] | select(.item == $i)] | length >= 1' >/dev/null; then
+        slot=$(ctrl inventory | jq -r --arg i "$item" '[.main[] | select(.item == $i)][0].slot // empty')
+        [ -n "$slot" ] || fail "the carried $item is in no inventory slot: $(ctrl inventory | jq -c '{hotbar,main}')"
+        ctrl command "item replace entity @s hotbar.8 with minecraft:air" >/dev/null
+        ctrl wait 4 >/dev/null
+        ctrl command "item replace entity @s hotbar.8 from entity @s container.$slot" >/dev/null
+        ctrl wait 6 >/dev/null
+    fi
+    ctrl inventory | jq -e --arg i "$item" '[.hotbar[] | select(.item == $i)] | length >= 1' >/dev/null \
+        || fail "the carried $item did not reach the hotbar: $(ctrl inventory | jq -c '{hotbar,main}')"
+    # Select by hotbar number (ctl inventory slots are 0-based, `ctl select` is 1-9).
+    local hslot
+    hslot=$(ctrl inventory | jq -r --arg i "$item" '[.hotbar[] | select(.item == $i)][0].slot // empty')
+    [ -n "$hslot" ] && ctrl select $((hslot + 1)) >/dev/null 2>&1 || true
+    ctrl wait 4 >/dev/null
+    [ "$(ctrl inventory | jq -r '.held.item // empty')" = "$item" ] \
+        || fail "the carried $item is not held after selecting hotbar slot $((hslot + 1)): $(ctrl inventory | jq -c '{held}') "
+}
+# bk_place_kept ITEM X Y Z: place the carried stack from the hand (survival: it consumes).
+bk_place_kept() { # ITEM X Y Z
+    local item=$1 x=$2 y=$3 z=$4 attempt name=""
+    ctrl close >/dev/null 2>&1 || true
+    for attempt in 1 2 3; do
+        ctrl tp "$(($x - 2)).5" 100 "$z.5" >/dev/null
+        ctrl wait 6 >/dev/null
+        bk_hold_carried "$item"
+        ctrl look-at-block "$x" $((y - 1)) "$z" up >/dev/null 2>&1 || true
+        ctrl wait 2 >/dev/null
+        local reply=""
+        reply=$(ctrl place "$x" "$y" "$z" --item "$item" 2>&1 || true)
+        ctrl wait 8 >/dev/null
+        name=$(block_name "$x" "$y" "$z")
+        [ "$name" = "$item" ] && return
+        echo "  bk_place attempt $attempt at $x,$y,$z reads '$name': $reply" >&2
+        ctrl command "execute positioned $x $y $z run kill @e[type=minecraft:item,distance=..2]" >/dev/null
+        ctrl wait 4 >/dev/null
+    done
+    fail "the carried $item did not place at $x,$y,$z (last '$name')"
+}
+
+echo "== breaking a device keeps its energy and settings (gap 7) =="
+echo "== BK1: a loaded herculean storage keeps 1234567 FE on network 4242 through break and place =="
+place 18 100 16 fluxnetworks:herculean_flux_storage
+set_energy 18 100 16 1234567
+join_network 18 100 16 4242
+set_priority 18 100 16 37 -999963
+bk_break 18 100 16
+[ "$(in_count fluxnetworks:herculean_flux_storage)" -ge 1 ] \
+    || fail "the broken herculean storage dropped no item: $(ctrl inventory | jq -c .counts)"
+bk_parse fluxnetworks:herculean_flux_storage loaded 1234567 4242
+bk_hold_carried fluxnetworks:herculean_flux_storage
+held_components=$(ctrl inventory | jq -r '.held.components // ""')
+echo "  held components: $held_components"
+case "$held_components" in
+    *fluxnetworks:stored_energy*1234567*) ;;
+    *) fail "ctl inventory held components do not carry stored_energy 1234567: $held_components" ;;
+esac
+bk_place_kept fluxnetworks:herculean_flux_storage 18 100 18
+bk_line=$(info 18 100 18)
+echo "  restored: $bk_line"
+[ "$(energy_of "$bk_line")" = 1234567 ] || fail "the placed successor holds $(energy_of "$bk_line") FE, expected 1234567: $bk_line"
+[ "$(network_of "$bk_line")" = 4242 ] || fail "the placed successor reads network $(network_of "$bk_line"), expected 4242: $bk_line"
+[ "$(priority_of "$bk_line")" = -999963 ] || fail "the placed successor reads priority $(priority_of "$bk_line"), expected -999963: $bk_line"
+case "$bk_line" in *"limit 120000 FE/t"*) ;; *) fail "the placed successor reads the wrong limit: $bk_line" ;; esac
+if [ "$SELFTEST" = 1 ]; then
+    echo "  SELFTEST: expecting the restored storage to be empty (this must fail)"
+    [ "$(energy_of "$bk_line")" != 0 ] || fail "SELFTEST flipped: the restored storage is empty, as it should"
+fi
+
+echo "== BK2: an untouched basic storage drops plain =="
+place 20 100 16 fluxnetworks:basic_flux_storage
+bk_line=$(info 20 100 16)
+[ "$(energy_of "$bk_line")" = 0 ] && [ "$(network_of "$bk_line")" = none ] \
+    || fail "the fresh basic storage is not empty/unlinked: $bk_line"
+bk_break 20 100 16
+[ "$(in_count fluxnetworks:basic_flux_storage)" -ge 1 ] \
+    || fail "the broken basic storage dropped no item: $(ctrl inventory | jq -c .counts)"
+bk_parse fluxnetworks:basic_flux_storage plain
+bk_place_kept fluxnetworks:basic_flux_storage 20 100 18
+bk_line=$(info 20 100 18)
+echo "  restored plain: $bk_line"
+[ "$(energy_of "$bk_line")" = 0 ] || fail "the placed plain successor holds $(energy_of "$bk_line") FE, expected 0: $bk_line"
+[ "$(network_of "$bk_line")" = none ] || fail "the placed plain successor reads network $(network_of "$bk_line"), expected none: $bk_line"
+
+echo "== BK3: a wiped herculean storage keeps its energy, config gone =="
+place 22 100 16 fluxnetworks:herculean_flux_storage
+set_energy 22 100 16 7654321
+join_network 22 100 16 777
+bk_break 22 100 16
+bk_parse fluxnetworks:herculean_flux_storage loaded 7654321 777
+ctrl command "gamemode creative" >/dev/null
+python3 "$PORT/tools/breakkeep_craft.py" "$SOCK" "$CTL" 17 100 10 wipe \
+    || fail "the wipe of the carried herculean storage did not craft (see the rows above)"
+bk_parse fluxnetworks:herculean_flux_storage wiped 7654321
+ctrl command "gamemode survival" >/dev/null
+bk_place_kept fluxnetworks:herculean_flux_storage 22 100 20
+bk_line=$(info 22 100 20)
+echo "  wiped restored: $bk_line"
+[ "$(energy_of "$bk_line")" = 7654321 ] || fail "the wiped successor holds $(energy_of "$bk_line") FE, expected 7654321: $bk_line"
+[ "$(network_of "$bk_line")" = none ] || fail "the wiped successor reads network $(network_of "$bk_line"), expected none: $bk_line"
+
+echo "== BK4: six carried basics upgrade to a herculean holding their summed energy =="
+# Break-and-collect the pattern's six loaded basics, asserting the count after each: a lost
+# drop retries with a fresh block instead of silently crafting short.
+bk_have=$(in_count fluxnetworks:basic_flux_storage)
+bk_tries=0
+while [ "$bk_have" -lt 6 ] && [ "$bk_tries" -lt 14 ]; do
+    bk_tries=$((bk_tries + 1))
+    place 24 100 16 fluxnetworks:basic_flux_storage >/dev/null
+    set_energy 24 100 16 100000 >/dev/null
+    join_network 24 100 16 55 >/dev/null
+    bk_break 24 100 16
+    bk_now=$(in_count fluxnetworks:basic_flux_storage)
+    echo "  carried basics after try $bk_tries: $bk_now"
+    bk_have=$bk_now
+done
+[ "$(in_count fluxnetworks:basic_flux_storage)" -ge 6 ] \
+    || fail "expected 6 carried basics, inventory holds $(in_count fluxnetworks:basic_flux_storage): $(ctrl inventory | jq -c .counts)"
+bk_parse fluxnetworks:basic_flux_storage loaded 100000 55
+ctrl command "gamemode creative" >/dev/null
+python3 "$PORT/tools/breakkeep_craft.py" "$SOCK" "$CTL" 17 100 10 upgrade \
+    || fail "the upgrade from carried basics did not craft (see the rows above)"
+bk_parse fluxnetworks:herculean_flux_storage loaded 600000 55
+ctrl command "gamemode survival" >/dev/null
+bk_place_kept fluxnetworks:herculean_flux_storage 18 100 20
+bk_line=$(info 18 100 20)
+echo "  upgraded restored: $bk_line"
+[ "$(energy_of "$bk_line")" = 600000 ] || fail "the upgraded successor holds $(energy_of "$bk_line") FE, expected 600000: $bk_line"
+[ "$(network_of "$bk_line")" = 55 ] || fail "the upgraded successor reads network $(network_of "$bk_line"), expected 55: $bk_line"
+# The limit is the copied basic configuration's (upstream copies device_config whole);
+# the tier default applies only to a fresh device.
+case "$bk_line" in *"limit 20000 FE/t"*) ;; *) fail "the upgraded successor reads the wrong limit: $bk_line" ;; esac
+ctrl command "gamemode creative" >/dev/null
+echo "BREAKKEEP: a loaded storage kept its exact FE/network/priority through break and place, an empty device dropped plain, a wipe kept 7654321 FE with its config gone, and six carried basics upgraded to a herculean holding 600000 FE on network 55"
+
+echo "PASS: redstone between bedrock or a flux block and obsidian becomes flux dust on a left-click (a stone base is refused, an empty press does nothing, 576 redstone gives 512 dust and leaves a stack), all seven carried shaped recipes craft with their declared id and count and consume their ingredients (two wrong patterns stay empty), the two storage upgrades and six config wipes craft with their declared ids and counts and consume their ingredients (four wrong patterns stay empty), an unlinked network moved nothing; joined, the plug drained the source at 120,000 FE/t, the network carried it two blocks to the point, the point filled the receiver, FE was conserved, a point on another network carried nothing, a full receiver refused more, and breaking a device keeps its energy/settings (loaded 1234567 FE on network 4242 restored exactly, empty plain, wipe kept energy, upgrade summed six carried basics)"

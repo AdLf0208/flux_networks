@@ -15,7 +15,7 @@ so the patterns, ingredients and results below are the shipped ones:
   taking it returns exactly one to the inventory with the grid empty.
 
 Wrong-pattern controls must leave the result empty: stone for glass, a filled
-centre, a stone wipe, and two items in a wipe. `SELFTEST=1` flips the first
+centre, a dirt wipe, and two items in a wipe. `SELFTEST=1` flips the first
 control's expectation, so the run must FAIL.
 
     python3 tools/recipe_types_check.py SOCK CTL X Y Z [PORT]

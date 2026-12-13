@@ -1180,6 +1180,12 @@ stone button, so the control uses dirt (first PASS attempt recorded in the sessi
    nothing in this port attaches them to a stack (breaking a device still loses FE and
    settings — gap 7, now the likelier next slice since the ids exist).
 4. No JEI page for either kind (client half, out of tier, as before).
+5. **Latent match edge (finisher note, not shipped behaviour)**: `PatternCell::satisfied_by`
+   compares `cell == key_of(id)`, so an item id the key table does not resolve (`None`)
+   would be satisfied by an empty cell. No shipped file triggers it (every ingredient id
+   resolves at registration) and the in-game legs are unaffected; fix it with the next
+   runtime touch (`cell.is_some() && cell == key_of(id)`, plus a runtime test) when that
+   slice rebuilds anyway.
 
 ### Changelog for 0.2.4
 
@@ -1199,16 +1205,155 @@ Skills: superpowers/using-superpowers, writing-plans, test-driven-development, v
 Package: `fluxnetworks.hmod`, **148,117 B**, sha256
 `bf57083efe877ddefa127309a116573ef136355406eb22f8bb04d78953963d0b`.
 
+## Slice 4 — breaking a device keeps its energy and settings (gap 7 closed for the five devices, 0.2.5)
+
+**Pin:** Horizon `11cd4438f756aa5ed1fb90802dfde0cf7a9e38be` + horizon-mixins
+`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`, `package_format` 6, `content_api` "0.2".
+**Version 0.2.5.** Class `content`, tier `machines`, licence MIT rank 0, unchanged.
+No publishing in this slice.
+
+### Gate first (jar semantics + pin surfaces, before any edit)
+
+Evidence: `ports/_shared/evidence/fluxnetworks/breakkeep/gate.md` (and
+`probe-break.log`). Jar census: six loot tables copy `device_config` +
+`stored_energy` from the block entity (plug, point, controller, three
+storages); `flux_block` drops plain. Upstream (`1.21` @ `ea8b6e0`, analysis
+clone deleted after recording): `collectImplicitComponents` always sets both
+components on the item; `setPlacedBy`/`applyImplicitComponents` restores
+network id and applies the configuration with the stored energy raw (no
+capacity clamp at apply). Pin surfaces at 11cd443, measured per part:
+`Hooks::block_drops` v2, `LevelHost::block_entity_data`, `ItemStack::
+apply_components`, vanilla placement merging `minecraft:block_entity_data`
+when the payload `id` names the block entity type (declared per block = the
+block id), and `ctl inventory` `.held.components` as the component readback.
+The controller declares no block entity in this port, so its carry is
+`blocked(no-controller-block-entity)`; `flux_block` plain is upstream-correct.
+
+### What changed
+
+| File | Change |
+|---|---|
+| `src/runtime.rs` | `DeviceCarry` + `carried_device` (clamped energy/priority/limit, untouched device -> `None`) and `clamp_stored_energy` — pure rules, 4 tests; `PatternCell::satisfied_by` one-line fix (`cell.is_some() && …`, slice-3 deviation 5) + test — 5 tests |
+| `src/lib.rs` | `block_drops` hook attaching `block_entity_data` + both components to a non-empty device's drop; upgrade/wipe assemble also attach a `block_entity_data` payload (summed/kept energy clamped to the result tier, copied config for upgrades) so a placed crafted stack restores like a broken one's — 2 glue tests |
+| `data/minecraft/tags/block/{mineable/pickaxe,needs_iron_tool}.json` + `tools/carry_content.py` | tag values now carry the `fluxnetworks:` namespace (defect below) |
+| `tools/e2e.sh`, `tools/parse_carry.py`, `tools/breakkeep_craft.py` | BK1–BK4 phases; exact SNBT carry parser; carried-input crafting driver |
+| `horizon-mod.toml`, `Cargo.toml` | 0.2.4 -> **0.2.5** |
+
+### Port defect found and fixed (not upstream)
+
+The carry wrote bare block names into the `minecraft:mineable/pickaxe` and
+`minecraft:needs_iron_tool` tag files, where a bare name resolves to the
+`minecraft:` namespace. Every device block declares `requires_tool: true`, so
+a survival pickaxe break dropped **nothing** (`drops:{}` in the probe reply,
+`probe-break.log` first run) — no carried contents, in fact no item at all.
+The jar's own tag file names `fluxnetworks:<block>` in full. Fixed in the
+generator and both shipped files; carry `--check` again shows only the seven
+known loot-table DIFFs. The probe after the fix reads `drops:{herculean:1}`
+with the components on the ground entity.
+
+### TDD and ladder
+
+Runtime red first: the PatternCell empty-match test failed behaviourally
+(`patterncell-red.log`, TEST_EXIT:101), then the carry rules failed to compile
+(`carry-red.log`, 10 errors). Green on final bytes: **53 passed** (was 46),
+clippy `-D warnings` clean, `cargo fmt --check` clean
+(`final-test-clippy.log`, `sdk-fmt.log`). Package built twice byte-identical:
+**152,808 B**, sha256 `f6ac7e5814ce794255a8bdd5d002b95bb574c1305d7913f5cb842ab5912a5c31`,
+135 entries, no packed `Cargo.lock`; `check` and `fits` exit 0
+(`check-fits.log`); `verify-sdk-package.py` 1/1. `src/runtime.rs` in the
+package is byte-identical to the tree (`e487becd…c44a` both). Build routing:
+the remote-forward fix landed mid-slice, so fresh cargo steps after it ran
+forwarded (`BUILD_LOCAL` unset, hostname `AdLf-PC` in the logs); the queued
+first test ran out under its already-issued local lease, and the two package
+builds ran local because a forwarded build lands in the remote `target/` and
+does not pull the `.hmod` back to the port root (measured). E2E legs stayed
+local on the launcher export, as before.
+
+### In-game proof (launcher-built game, native-11cd443-ffd966d79431)
+
+Evidence `ports/_shared/evidence/fluxnetworks/breakkeep/` (copies in
+`ports/_shared/evidence/fluxnetworks-e2e/e2e-breakkeep-*.log`): main leg
+**PASS + EXIT:0**, unmodded control **FAIL + EXIT:1**
+(`FAIL: the redstone was not consumed (8 left)`), `SELFTEST=1` **FAIL +
+EXIT:1**. Verbatim from the PASS leg:
+
+```
+carried fluxnetworks:herculean_flux_storage: energy=1234567 network=4242 stored_energy=1234567 has_config=1 block_entity_data=1
+held components: {"fluxnetworks:device_config":{limit:120000,network_id:4242,priority:37,surge_mode:0b},"fluxnetworks:stored_energy":1234567L}
+restored: Flux Storage at 18,100,18: 1234567/16000000 FE (comparator 2, network 4242, limit 120000 FE/t, priority -999963, t=2777)
+carried fluxnetworks:basic_flux_storage: energy=none network=none stored_energy=none has_config=0 block_entity_data=0
+restored plain: Flux Storage at 20,100,18: 0/2000000 FE (comparator 0, network none, limit 20000 FE/t, priority -1000000, t=2932)
+carried fluxnetworks:herculean_flux_storage: energy=7654321 network=none stored_energy=7654321 has_config=0 block_entity_data=1
+wiped restored: Flux Storage at 22,100,20: 7654321/16000000 FE (comparator 7, network none, limit 120000 FE/t, priority -1000000, t=3159)
+carried fluxnetworks:herculean_flux_storage: energy=600000 network=55 stored_energy=600000 has_config=1 block_entity_data=1
+upgraded restored: Flux Storage at 18,100,20: 600000/16000000 FE (comparator 1, network 55, limit 20000 FE/t, priority -1000000, t=4132)
+BREAKKEEP: a loaded storage kept its exact FE/network/priority through break and place, an empty device dropped plain, a wipe kept 7654321 FE with its config gone, and six carried basics upgraded to a herculean holding 600000 FE on network 55
+```
+
+The transfer legs are green in the same run (`source: -720000 FE in 6 ticks;
+receiver: +720000 FE in 6 ticks; network holds 16000000 FE`). The SELFTEST leg
+still flips at the slice-2 stone-base assertion (script order), as in slice 3;
+BK1 carries its own flipped expectation behind it.
+
+### Coverage (gap 7 + deviation 5)
+
+| Family | State | Where |
+|---|---|---|
+| break keeps FE/settings, plug/point/storages (hook) | **tested** for storages in game; plug/point share the same `block_drops` path (`device_kind` + `carried_device`, unit-tested) but were not separately broken in game | BK1 herculean exact restore (1234567 FE, network 4242, priority -999963, limit 120000); BK2 basic plain |
+| empty device drops plain | **tested** | BK2: no components on the drop, successor reads 0/none |
+| wipe keeps storage energy, config gone | **tested** | BK3: parsed `stored_energy` + payload energy 7654321, no config; placed successor 7654321/none |
+| upgrade sums carried energy + copies config | **tested** | BK4: six carried basics (100000 each, network 55) -> herculean parsed 600000/55, placed successor reads both (limit is the copied basic 20000) |
+| PatternCell unresolvable-id empty match (deviation 5) | **resolved, unit-tested** | `an_unresolvable_item_id_does_not_match_an_empty_cell`; in-game wrong-pattern controls from slice 3 stay green in the same run |
+| controller break carry | `blocked(no-controller-block-entity)` | the port declares no block entity for the controller; its drop stays plain |
+| flux_block drop | **tested by jar shape** | no copy functions upstream; plain drop unchanged |
+
+### Deviations
+
+1. **Empty devices drop plain** (no components), where upstream's
+   `collectImplicitComponents` always writes both. The placed result is
+   identical (defaults apply); the rftoolsutility tank precedent does the same.
+2. **Carried energy clamps to the tier capacity** (and priority/limit to their
+   ranges) where upstream applies the stored buffer raw; this port already
+   clamped every read, and the carry rule pins the same bounds.
+3. **An upgrade's copied configuration keeps the basic tier's limit** (20000 on
+   the placed herculean): upstream copies `device_config` whole, so this is
+   faithful; the tier default 120000 applies only to a fresh device.
+4. **Correction to slice 3's prose**: the jar upgrade pattern is **six** lower
+   storages + two glass panes + an empty centre (`bbb/g g/bbb`), not eight —
+   measured in game when eight carried basics crafted a 600000 FE result from
+   the six the pattern consumes.
+5. The controller remains inert and block-entity-less (its statistics and
+   wireless charging are the recorded later work), so its jar copy-components
+   loot behaviour is the one gap-7 part not delivered.
+
+### Changelog for 0.2.5
+
+> Breaking a device now keeps its energy and settings: a survival break drops
+> the device item carrying its saved compound as block-entity data plus the
+> stored-energy and device-config components, and placing it restores the same
+> FE, network, priority and limit; an untouched device drops plain. Storage
+> upgrades and config wipes crafted from carried stacks place with their
+> summed or kept energy restored. Fixed the mineable/needs-iron tag values
+> losing their namespace in the carry (device blocks dropped nothing) and the
+> PatternCell empty-match edge for unresolvable item ids. Package 152808 B,
+> sha256 f6ac7e5814ce794255a8bdd5d002b95bb574c1305d7913f5cb842ab5912a5c31,
+> check and fits exit 0, verify-sdk-package 1/1, 53 tests.
+
+Skills: superpowers/using-superpowers, writing-plans, test-driven-development, systematic-debugging, verification-before-completion; BeautifulRust/rust-best-practices, rust-port
+
+Package: `fluxnetworks.hmod`, **152,808 B**, sha256
+`f6ac7e5814ce794255a8bdd5d002b95bb574c1305d7913f5cb842ab5912a5c31`.
+
 ## Next slice
 
-Breaking a device should keep its energy and settings (gap 7): the two component ids are
-now registered, so the loot tables' dropped `copy_components` can be revisited through
-`block_drops` + `minecraft:block_entity_data` (the route ARCHITECTURE.md records for
-rftoolsutility). It fits the `machines` tier (block drops beside the existing device
-block entities) and closes the last consumer of the components slice 3 registered.
-In-game proof: place a herculean storage, load it (energy command) and join it to a
-network, break it, assert the dropped stack carries the stored energy (read back through
-the placed successor: place the drop, `/fluxnetworks info` reads the same FE and network
-id), and assert an empty device drops plain. TDD-red first: a runtime test pinning the
-carry rule (energy clamped to the tier capacity, network/priority/limit preserved) before
-the drops glue exists.
+The controller is the last gap-7 part: upstream's `TileFluxController` is a
+`TileFluxDevice` whose loot copies its configuration, but the port declares no
+block entity for `flux_controller`, so its drop stays plain
+(`blocked(no-controller-block-entity)`). It fits the `machines` tier (one more
+declared block entity beside the five devices, no new hook family). In-game
+proof: place the controller, join it to network 4242 through the existing
+command surface, survival-break it with an iron pickaxe, parse the dropped
+stack's `device_config` (network_id 4242) from the `/data get` line, place the
+drop, and read network 4242 back from `/fluxnetworks info` at the new
+position. TDD-red first on the controller's carry rule (config-only carry: no
+energy buffer exists to clamp).

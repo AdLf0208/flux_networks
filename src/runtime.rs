@@ -372,7 +372,7 @@ impl PatternCell {
     ) -> bool {
         match self {
             Self::Empty => cell.is_none(),
-            Self::Item(id) => cell == key_of(id),
+            Self::Item(id) => cell.is_some() && cell == key_of(id),
             Self::Tagged(tag) => cell.is_some_and(|key| in_tag(tag, key)),
         }
     }
@@ -517,6 +517,55 @@ pub fn storage_config_source(values: &[Option<i64>]) -> Option<usize> {
 /// input carries a device configuration, and only for a storage result (upstream).
 pub fn wipe_preserves_energy(has_config: bool, result_is_storage: bool) -> bool {
     has_config && result_is_storage
+}
+
+/// What a broken device's item carries (gap 7): the energy and settings the placed successor
+/// restores. Upstream's `collectImplicitComponents` writes the buffer and the full
+/// configuration onto the item; this port's own compound is the same shape, clamped as
+/// [`Device::clamp`] clamps a read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DeviceCarry {
+    /// Stored FE, clamped to the buffer.
+    pub energy: i32,
+    /// The network it joined ([`INVALID_NETWORK`] when unlinked).
+    pub network: i32,
+    /// The user's priority, clamped to the user range.
+    pub priority: i32,
+    /// Surge mode.
+    pub surge: bool,
+    /// The transfer limit, clamped to the buffer.
+    pub limit: i32,
+}
+
+/// The carry a device's item takes when it breaks, or `None` when the device is untouched
+/// (no energy, no network, default priority and limit, no surge): an empty device drops plain.
+pub fn carried_device(device: &Device, default_limit: i32) -> Option<DeviceCarry> {
+    let mut clamped = device.clone();
+    clamped.clamp();
+    let carry = DeviceCarry {
+        energy: clamped.buffer,
+        network: clamped.network,
+        priority: clamped.priority,
+        surge: clamped.surge,
+        limit: clamped.limit,
+    };
+    if carry.energy == 0
+        && carry.network == INVALID_NETWORK
+        && carry.priority == 0
+        && !carry.surge
+        && carry.limit == clamp_limit(default_limit, clamped.capacity)
+    {
+        return None;
+    }
+    Some(carry)
+}
+
+/// A stored-energy total (a long on a crafted stack) clamped into a tier's int buffer.
+pub fn clamp_stored_energy(energy: i64, capacity: i32) -> i32 {
+    if capacity <= 0 {
+        return 0;
+    }
+    i32::try_from(energy.clamp(0, i64::from(capacity))).unwrap_or(i32::MAX)
 }
 
 /// `TransferHandler.setLimit`: never negative, never above the buffer.
@@ -1030,6 +1079,22 @@ mod tests {
         assert!(!upgrade.matches(&grid[..8], key_of, in_glass_tag));
     }
 
+    /// Slice 4 (slice-3 deviation 5): an item id the key table does not resolve
+    /// must not be satisfied by an empty cell.
+    #[test]
+    fn an_unresolvable_item_id_does_not_match_an_empty_cell() {
+        let unknown = PatternCell::Item("fluxnetworks:flux_dust".to_owned());
+        let mut cells: [PatternCell; 9] = std::array::from_fn(|_| PatternCell::Empty);
+        cells[0] = unknown;
+        let upgrade = StorageUpgrade::new(cells, "fluxnetworks:herculean_flux_storage", 1)
+            .expect("the pattern names a result");
+        let grid: [Option<&str>; 9] = [None; 9];
+        assert!(
+            !upgrade.matches(&grid, key_of, in_glass_tag),
+            "an empty cell is not an item the table cannot resolve"
+        );
+    }
+
     #[test]
     fn an_upgrade_needs_a_named_result_and_a_sane_count() {
         let cells = std::array::from_fn(|_| PatternCell::Empty);
@@ -1069,6 +1134,97 @@ mod tests {
         );
         assert_eq!(storage_config_source(&[None, Some(3), Some(4)]), Some(1));
         assert_eq!(storage_config_source(&[None, None]), None);
+    }
+
+    // ---- slice 4: breaking a device keeps its energy/settings (gap 7) ---------------------
+
+    /// A loaded, joined herculean storage carries its exact FE, network, priority and limit.
+    #[test]
+    fn a_loaded_joined_storage_carries_its_settings() {
+        let mut device = Device::new(DeviceKind::Storage, 4242);
+        device.capacity = HERCULEAN_CAPACITY;
+        device.limit = HERCULEAN_TRANSFER;
+        device.buffer = 1_234_567;
+        device.priority = 37;
+        let carry = carried_device(&device, HERCULEAN_TRANSFER).expect("a loaded device carries");
+        assert_eq!(carry.energy, 1_234_567);
+        assert_eq!(carry.network, 4242);
+        assert_eq!(carry.priority, 37);
+        assert!(!carry.surge);
+        assert_eq!(carry.limit, HERCULEAN_TRANSFER);
+    }
+
+    /// The carry clamps: energy to the tier capacity, priority and limit to their ranges,
+    /// while the network id and surge mode pass through untouched.
+    #[test]
+    fn the_carry_clamps_energy_priority_and_limit() {
+        let mut device = Device::new(DeviceKind::Storage, 7);
+        device.capacity = BASIC_CAPACITY;
+        device.limit = i32::MAX;
+        device.buffer = 99_000_000;
+        device.priority = 50_000;
+        device.surge = true;
+        let carry = carried_device(&device, BASIC_TRANSFER).expect("a doctored device carries");
+        assert_eq!(carry.energy, BASIC_CAPACITY, "energy clamps to the tier");
+        assert_eq!(carry.priority, PRI_USER_MAX);
+        assert_eq!(carry.limit, BASIC_CAPACITY, "limit clamps to the buffer");
+        assert_eq!(carry.network, 7);
+        assert!(carry.surge);
+
+        let mut drained = Device::new(DeviceKind::Plug, INVALID_NETWORK);
+        drained.buffer = -50;
+        assert_eq!(
+            carried_device(&drained, DEFAULT_LIMIT),
+            None,
+            "a negative buffer clamps to empty, and empty carries nothing"
+        );
+    }
+
+    /// An untouched device (no energy, no network, default priority/limit, no surge) drops
+    /// plain: nothing to carry.
+    #[test]
+    fn an_empty_device_carries_nothing() {
+        for (kind, capacity, transfer) in [
+            (DeviceKind::Plug, DEFAULT_LIMIT, DEFAULT_LIMIT),
+            (DeviceKind::Point, DEFAULT_LIMIT, DEFAULT_LIMIT),
+            (DeviceKind::Storage, BASIC_CAPACITY, BASIC_TRANSFER),
+            (DeviceKind::Storage, HERCULEAN_CAPACITY, HERCULEAN_TRANSFER),
+            (
+                DeviceKind::Storage,
+                GARGANTUAN_CAPACITY,
+                GARGANTUAN_TRANSFER,
+            ),
+        ] {
+            let mut device = Device::new(kind, INVALID_NETWORK);
+            device.capacity = capacity;
+            device.limit = transfer;
+            assert_eq!(
+                carried_device(&device, transfer),
+                None,
+                "{kind:?} at tier defaults carries nothing"
+            );
+            device.buffer = 1;
+            assert!(
+                carried_device(&device, transfer).is_some(),
+                "{kind:?} holding one FE carries it"
+            );
+        }
+    }
+
+    /// Crafted totals (longs on stacks) clamp into the result tier's int buffer.
+    #[test]
+    fn stored_energy_totals_clamp_to_the_result_tier() {
+        assert_eq!(clamp_stored_energy(0, HERCULEAN_CAPACITY), 0);
+        assert_eq!(clamp_stored_energy(-9, HERCULEAN_CAPACITY), 0);
+        assert_eq!(
+            clamp_stored_energy(1_234_567, HERCULEAN_CAPACITY),
+            1_234_567
+        );
+        assert_eq!(
+            clamp_stored_energy(i64::MAX, HERCULEAN_CAPACITY),
+            HERCULEAN_CAPACITY
+        );
+        assert_eq!(clamp_stored_energy(500, 0), 0, "no capacity, no energy");
     }
 
     #[test]

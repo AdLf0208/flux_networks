@@ -9,7 +9,7 @@ id = "fluxnetworks"
 name = "Flux Networks"
 # The port's own version, not the original mod's 8.0.0: a resubmission is always a new version
 # (the retired .hnmod bundle was 0.1.0).
-version = "0.2.4"
+version = "0.2.5"
 description = """Wireless energy networks: a plug pulls Forge Energy out of the blocks beside it, the network
 moves it to the points by priority, and a point pushes it into the blocks beside it. The three
 storages (2,000,000 / 16,000,000 / 128,000,000 FE) are network buffers a plug and a point can also

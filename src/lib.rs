@@ -26,22 +26,23 @@ pub mod runtime;
 use std::sync::{Mutex, OnceLock};
 
 use mod_api::{
-    self, BlockEntityEvent, BlockEntityPart, BlockEntityTickEvent, BlockEntityTickReply,
-    BlockEntityTicksEvent, BlockKey, BlockPart, BlockState, BlockUpdateFlags, Command,
-    CommandArgumentValue, CommandInvocation, ComponentTypesEvent, Compound, CraftingGrid,
+    self, BlockDropsEvent, BlockEntityEvent, BlockEntityPart, BlockEntityTickEvent,
+    BlockEntityTickReply, BlockEntityTicksEvent, BlockKey, BlockPart, BlockState, BlockUpdateFlags,
+    Command, CommandArgumentValue, CommandInvocation, ComponentTypesEvent, Compound, CraftingGrid,
     CraftingRecipeCodec, CraftingRecipeKind, Direction, ENERGY, Flow, Hooks, Host, HostBlockStates,
-    HostSide, HostTransaction, Identifier, ItemKey, ItemStack, LeftClickBlockEvent, LevelRef,
-    LevelSide, LevelTickPostEvent, ModEnergyBuffer, ParticleKey, ParticleOptions, RandomSource,
-    RegisterCommandsEvent, Registrar, RegistrationContext, RunModCommandEvent, ServerHost,
-    SoundSource, Tag, TagsUpdatedEvent, Text, WorldLifecycleEvent, move_energy,
+    HostSide, HostTransaction, Identifier, ItemKey, ItemStack, LeftClickBlockEvent, LevelHost,
+    LevelRef, LevelSide, LevelTickPostEvent, ModEnergyBuffer, ParticleKey, ParticleOptions,
+    RandomSource, RegisterCommandsEvent, Registrar, RegistrationContext, RunModCommandEvent,
+    ServerHost, SoundSource, Tag, TagsUpdatedEvent, Text, WorldLifecycleEvent, move_energy,
 };
 
 use crate::runtime::{
-    BASIC_CAPACITY, BASIC_TRANSFER, ConfigWipe, DEFAULT_LIMIT, Device, DeviceKind,
+    BASIC_CAPACITY, BASIC_TRANSFER, ConfigWipe, DEFAULT_LIMIT, Device, DeviceCarry, DeviceKind,
     GARGANTUAN_CAPACITY, GARGANTUAN_TRANSFER, GapAfter, HERCULEAN_CAPACITY, HERCULEAN_TRANSFER,
-    INVALID_NETWORK, PatternCell, StorageUpgrade, clamp_priority, comparator_strength,
-    created_dust, creation_particles, gap_after, plan_cycle, plug_pull, point_push, pull_cap,
-    storage_config_source, summed_energy, wipe_preserves_energy,
+    INVALID_NETWORK, PatternCell, StorageUpgrade, carried_device, clamp_priority,
+    clamp_stored_energy, comparator_strength, created_dust, creation_particles, gap_after,
+    plan_cycle, plug_pull, point_push, pull_cap, storage_config_source, summed_energy,
+    wipe_preserves_energy,
 };
 
 /// The five devices (`RegistryBlocks` in the jar): a plug, a point and the three storages.
@@ -149,6 +150,10 @@ const WIPE_KIND: &str = "config_wipe_recipe";
 const STORED_ENERGY_COMPONENT: &str = "fluxnetworks:stored_energy";
 /// `FluxDataComponents.FLUX_CONFIG`: a device item's saved configuration.
 const DEVICE_CONFIG_COMPONENT: &str = "fluxnetworks:device_config";
+/// The vanilla component that moves a block entity's saved compound on its item: placement
+/// merges it into the new block entity when its `id` names that entity's type (the declared
+/// type of each device is its block id, as in `register`).
+const BLOCK_ENTITY_DATA_COMPONENT: &str = "minecraft:block_entity_data";
 /// The jar's glass ingredient tag (NeoForge's common tag), narrowed in the shipped files to
 /// the vanilla pane, as `basic_flux_storage` already does; the tag cache still answers it.
 const GLASS_PANE_TAG: &str = "c:glass_panes";
@@ -257,6 +262,72 @@ fn write_stack_energy(stack: &mut ItemStack, total: i64) -> bool {
     patch.insert(STORED_ENERGY_COMPONENT.into(), Tag::Long(total));
     stack.set_components(patch).is_ok()
 }
+
+// ---- slice 4: breaking a device keeps its energy/settings (gap 7) --------------------------
+//
+// Upstream's loot tables copy `device_config` + `stored_energy` from the block entity onto
+// the drop, and `setPlacedBy` applies them back. At this pin the same data moves as this
+// port's own saved compound on the vanilla `minecraft:block_entity_data` component (the
+// rftoolsutility route): vanilla placement merges it when the payload's `id` names the block
+// entity's type. The two registered components ride along as well, so a dropped stack feeds
+// the slice-3 crafting kinds (their assemble reads exactly those ids) and a player can read
+// them back; an untouched device carries neither and drops plain.
+
+/// The device-config compound a stack carries, if any.
+fn stack_config(stack: &ItemStack) -> Option<Compound> {
+    stack.components().and_then(
+        |patch| match patch.as_nbt().get(&DEVICE_CONFIG_COMPONENT.into()) {
+            Some(Tag::Compound(config)) => Some(config.clone()),
+            _ => None,
+        },
+    )
+}
+
+/// The `minecraft:block_entity_data` payload for a placed device: its type id, its energy int
+/// and, when a configuration is copied, the settings the new block entity starts from.
+fn entity_payload(type_id: &str, energy: i32, config: Option<&Compound>) -> Compound {
+    let mut payload = Compound::new();
+    payload.insert("id".into(), Tag::String(type_id.into()));
+    payload.insert("energy".into(), Tag::Int(energy));
+    if let Some(config) = config {
+        for key in ["network_id", "priority", "surge_mode", "limit"] {
+            if let Some(tag) = config.get(&key.into()) {
+                payload.insert(key.into(), tag.clone());
+            }
+        }
+    }
+    payload
+}
+
+/// Puts a `minecraft:block_entity_data` payload on a stack.
+fn attach_entity_payload(stack: &mut ItemStack, payload: Compound) -> bool {
+    let mut patch = Compound::new();
+    patch.insert(BLOCK_ENTITY_DATA_COMPONENT.into(), Tag::Compound(payload));
+    stack.apply_components(&patch).is_ok()
+}
+
+/// The component patch a broken device's drop carries: the saved compound vanilla placement
+/// applies, plus the two crafting components upstream's loot tables copy.
+fn carry_patch(carry: &DeviceCarry, type_id: &str) -> Compound {
+    let mut config = Compound::new();
+    config.insert("network_id".into(), Tag::Int(carry.network));
+    config.insert("priority".into(), Tag::Int(carry.priority));
+    config.insert("surge_mode".into(), Tag::Byte(i8::from(carry.surge)));
+    config.insert("limit".into(), Tag::Int(carry.limit));
+    let payload = entity_payload(type_id, carry.energy, Some(&config));
+    let mut patch = Compound::new();
+    patch.insert(BLOCK_ENTITY_DATA_COMPONENT.into(), Tag::Compound(payload));
+    patch.insert(
+        STORED_ENERGY_COMPONENT.into(),
+        Tag::Long(i64::from(carry.energy)),
+    );
+    patch.insert(DEVICE_CONFIG_COMPONENT.into(), Tag::Compound(config));
+    patch
+}
+
+/// The item keys of the blocks a recipe may name, resolved once in `register` for the
+/// host-free match — and for `block_drops`, which compares drops by item key.
+static DEVICE_ITEMS: OnceLock<RecipeKeys> = OnceLock::new();
 
 /// One cell of a decoded upgrade, as it crosses the API boundary: plain data, so the value
 /// encodes as a `Wire` value and not a game type.
@@ -581,6 +652,24 @@ impl CraftingRecipeKind for StorageKind {
         {
             out.copy_component_from(stack, DEVICE_CONFIG_COMPONENT);
         }
+        // Slice 4: the crafted stack also carries its block-entity payload (summed energy
+        // clamped to the new tier, the copied configuration), so placing it restores the
+        // same state a broken device's drop would, as upstream's `setPlacedBy` applies the
+        // components. A plain upgrade (no carrier input) stays plain.
+        if let Some(total) = summed_energy(&energies) {
+            let config = storage_config_source(&energies)
+                .and_then(|source| grid.cells[source].as_ref())
+                .and_then(stack_config);
+            let (capacity, _) = storage_sizes(upgrade.result());
+            let payload = entity_payload(
+                upgrade.result(),
+                clamp_stored_energy(total, capacity),
+                config.as_ref(),
+            );
+            if !attach_entity_payload(&mut out, payload) {
+                return None;
+            }
+        }
         Some(out)
     }
 }
@@ -640,6 +729,18 @@ impl CraftingRecipeKind for WipeKind {
             && !write_stack_energy(&mut out, total)
         {
             return None;
+        }
+        // Slice 4: a wiped storage keeps its energy when placed (the configuration is gone,
+        // so the payload names only the type and the clamped energy; the block entity's
+        // defaults supply network none, priority 0 and the tier limit).
+        if wipe_preserves_energy(source.is_some(), is_storage)
+            && let Some(total) = carried
+        {
+            let (capacity, _) = storage_sizes(wipe.result());
+            let payload = entity_payload(wipe.result(), clamp_stored_energy(total, capacity), None);
+            if !attach_entity_payload(&mut out, payload) {
+                return None;
+            }
         }
         Some(out)
     }
@@ -876,6 +977,7 @@ impl Hooks for Mod {
                 .map(|id| (*id, r.item_key(id)))
                 .collect(),
         };
+        let _ = DEVICE_ITEMS.set(recipe_keys.clone());
         r.register_crafting_recipe_serializer(
             STORAGE_KIND,
             StorageKind {
@@ -1104,6 +1206,50 @@ impl Hooks for Mod {
 
         event.cancelled = true;
         Flow::Cancel
+    }
+
+    /// `BlockDropsEvent` (slice 4, gap 7): a broken device's drop carries its energy and
+    /// settings, as upstream's loot tables copy `device_config`/`stored_energy` from the
+    /// block entity. The saved compound rides as `minecraft:block_entity_data` (vanilla
+    /// placement merges it; the payload's `id` is the block id, the type declared for it in
+    /// `register`), and the two crafting components ride beside it. An untouched device
+    /// carries nothing and drops plain; the controller declares no block entity in this
+    /// port, so its drop stays plain (`blocked(no-controller-block-entity)`, gate log).
+    fn block_drops(&self, level: &dyn LevelHost, event: &mut BlockDropsEvent<'_>) -> Flow {
+        let Some(block) = level.state_block(event.state).map(str::to_owned) else {
+            return Flow::Continue;
+        };
+        if device_kind(&block).is_none() {
+            return Flow::Continue;
+        }
+        let Some(entity) = event.block_entity else {
+            return Flow::Continue;
+        };
+        let Some(saved) = level.block_entity_data(entity) else {
+            return Flow::Continue;
+        };
+        let Some(device) = device_from(&block, &saved) else {
+            return Flow::Continue;
+        };
+        let Some(buffer) = buffer_of(&block) else {
+            return Flow::Continue;
+        };
+        let Some(carry) = carried_device(&device, buffer.max_insert) else {
+            return Flow::Continue;
+        };
+        let Some(keys) = DEVICE_ITEMS.get() else {
+            return Flow::Continue;
+        };
+        let Some(item) = keys.key(&block) else {
+            return Flow::Continue;
+        };
+        let patch = carry_patch(&carry, &block);
+        for drop in event.drops.iter_mut() {
+            if drop.stack.item() == item {
+                let _ = drop.stack.apply_components(&patch);
+            }
+        }
+        Flow::Continue
     }
 
     /// A world opened or closed: the queued positions and the last cycle's requests are per world.
@@ -1867,5 +2013,83 @@ mod tests {
             Tag::Byte(1),
         );
         assert!(!patch_has(&removed, DEVICE_CONFIG_COMPONENT));
+    }
+
+    /// Slice 4: a loaded herculean storage's drop patch carries its saved compound as
+    /// `minecraft:block_entity_data` (typed with the block id) plus both crafting components,
+    /// and an untouched storage carries nothing at all.
+    #[test]
+    fn a_broken_devices_patch_carries_its_saved_compound() {
+        let tag = |compound: &Compound, key: &str| compound.get(&key.into()).cloned();
+        let mut nbt = Compound::new();
+        nbt.insert("network_id".into(), Tag::Int(4242));
+        nbt.insert("priority".into(), Tag::Int(37));
+        nbt.insert("surge_mode".into(), Tag::Byte(1));
+        nbt.insert("limit".into(), Tag::Int(HERCULEAN_TRANSFER));
+        nbt.insert("energy".into(), Tag::Int(1_234_567));
+        let device = device_from(HERCULEAN_STORAGE, &nbt).expect("a storage is a device");
+        let carry = carried_device(&device, HERCULEAN_TRANSFER).expect("a loaded device carries");
+        let patch = carry_patch(&carry, HERCULEAN_STORAGE);
+
+        let Some(Tag::Compound(payload)) = tag(&patch, BLOCK_ENTITY_DATA_COMPONENT) else {
+            panic!("the drop carries block-entity data: {patch:?}");
+        };
+        assert_eq!(
+            tag(&payload, "id"),
+            Some(Tag::String(HERCULEAN_STORAGE.into())),
+            "the payload is typed with the block entity's own id"
+        );
+        assert_eq!(tag(&payload, "energy"), Some(Tag::Int(1_234_567)));
+        assert_eq!(tag(&payload, "network_id"), Some(Tag::Int(4242)));
+        assert_eq!(tag(&payload, "priority"), Some(Tag::Int(37)));
+        assert_eq!(tag(&payload, "surge_mode"), Some(Tag::Byte(1)));
+        assert_eq!(
+            tag(&patch, STORED_ENERGY_COMPONENT),
+            Some(Tag::Long(1_234_567))
+        );
+        let Some(Tag::Compound(config)) = tag(&patch, DEVICE_CONFIG_COMPONENT) else {
+            panic!("the drop carries its device configuration: {patch:?}");
+        };
+        assert_eq!(tag(&config, "network_id"), Some(Tag::Int(4242)));
+        assert_eq!(tag(&config, "limit"), Some(Tag::Int(HERCULEAN_TRANSFER)));
+
+        let empty = device_from(HERCULEAN_STORAGE, &Compound::new()).expect("a storage");
+        assert_eq!(
+            carried_device(&empty, HERCULEAN_TRANSFER),
+            None,
+            "an untouched storage's drop patch would be nothing: it drops plain"
+        );
+    }
+
+    /// Slice 4: a crafted payload copies the source configuration's settings, and a wiped
+    /// payload (no configuration) names only the type and the kept energy.
+    #[test]
+    fn a_crafted_payload_copies_config_or_wipes_it() {
+        let mut config = Compound::new();
+        config.insert("network_id".into(), Tag::Int(9));
+        config.insert("priority".into(), Tag::Int(-3));
+        config.insert("surge_mode".into(), Tag::Byte(0));
+        config.insert("limit".into(), Tag::Int(55));
+        config.insert("unrelated".into(), Tag::Int(1));
+        let payload = entity_payload(HERCULEAN_STORAGE, 777, Some(&config));
+        assert_eq!(
+            payload.get(&"network_id".into()).cloned(),
+            Some(Tag::Int(9))
+        );
+        assert_eq!(payload.get(&"priority".into()).cloned(), Some(Tag::Int(-3)));
+        assert_eq!(payload.get(&"limit".into()).cloned(), Some(Tag::Int(55)));
+        assert_eq!(
+            payload.get(&"unrelated".into()),
+            None,
+            "only the device settings ride along"
+        );
+
+        let wiped = entity_payload(BASIC_STORAGE, 42, None);
+        assert_eq!(wiped.get(&"energy".into()).cloned(), Some(Tag::Int(42)));
+        assert_eq!(
+            wiped.get(&"network_id".into()),
+            None,
+            "a wiped device rejoins no network"
+        );
     }
 }

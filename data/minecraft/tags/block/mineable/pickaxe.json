@@ -1,11 +1,11 @@
 {
   "values": [
-    "basic_flux_storage",
-    "flux_block",
-    "flux_controller",
-    "flux_plug",
-    "flux_point",
-    "gargantuan_flux_storage",
-    "herculean_flux_storage"
+    "fluxnetworks:basic_flux_storage",
+    "fluxnetworks:flux_block",
+    "fluxnetworks:flux_controller",
+    "fluxnetworks:flux_plug",
+    "fluxnetworks:flux_point",
+    "fluxnetworks:gargantuan_flux_storage",
+    "fluxnetworks:herculean_flux_storage"
   ]
 }
