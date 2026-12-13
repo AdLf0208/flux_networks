@@ -736,7 +736,79 @@ echo "  upgraded restored: $bk_line"
 # The limit is the copied basic configuration's (upstream copies device_config whole);
 # the tier default applies only to a fresh device.
 case "$bk_line" in *"limit 20000 FE/t"*) ;; *) fail "the upgraded successor reads the wrong limit: $bk_line" ;; esac
+
+# ---- slice 5: the controller's configuration carry (gap 7, last part) ------------------------
+# The controller declares a block entity for its configuration but no energy buffer:
+# joined to network 4242 through the command surface, a survival break drops it with
+# device_config{network_id:4242} (and no stored energy), and placing the drop reads
+# network 4242 back. An untouched controller drops plain. The CB cells sit inside the
+# arena floor (fill -8..24) with margin, because a break's drop ejects east off the
+# cell and falls off the floor edge at x=24 (measured: probe + two failed runs).
+
+echo "== CB1: a joined controller keeps network 4242 through break and place (config only) =="
+ctrl command "clear @s fluxnetworks:flux_controller" >/dev/null
+ctrl wait 6 >/dev/null
+[ "$(in_count fluxnetworks:flux_controller)" = 0 ] \
+    || fail "could not clear controller items before CB1: $(ctrl inventory | jq -c .counts)"
+place 18 100 22 fluxnetworks:flux_controller
+cb_line=$(info 18 100 22)
+echo "  fresh: $cb_line"
+case "$cb_line" in *"Flux Controller at 18,100,22:"*) ;; *) fail "the fresh controller does not read back as a controller: $cb_line" ;; esac
+[ "$(network_of "$cb_line")" = none ] || fail "the fresh controller reads a network before one was set: $cb_line"
+join_network 18 100 22 4242
+bk_break 18 100 22
+if [ "$(in_count fluxnetworks:flux_controller)" -lt 1 ]; then
+    # The drop ejects east of the cell (probe-controller.sh: on ground at x+1.08); if the
+    # first collect missed it, say where it is and collect again before failing.
+    echo "  controller drop not collected yet; entities: $(ctrl entities 12 item | jq -c '[.entities[] | select(.item)] | map({pos, item})')" >&2
+    ctrl collect 8 >/dev/null 2>&1 || true
+    ctrl wait 10 >/dev/null
+    ctrl tp 18.5 100 22.5 >/dev/null
+    ctrl wait 20 >/dev/null
+    ctrl collect 8 >/dev/null 2>&1 || true
+    ctrl wait 10 >/dev/null
+fi
+[ "$(in_count fluxnetworks:flux_controller)" -ge 1 ] \
+    || fail "the broken controller dropped no item: $(ctrl inventory | jq -c .counts)"
+bk_parse fluxnetworks:flux_controller config 4242
+bk_hold_carried fluxnetworks:flux_controller
+held_components=$(ctrl inventory | jq -r '.held.components // ""')
+echo "  held components: $held_components"
+case "$held_components" in
+    *fluxnetworks:device_config*network_id:4242*) ;;
+    *) fail "held components do not carry device_config network_id 4242: $held_components" ;;
+esac
+bk_place_kept fluxnetworks:flux_controller 20 100 22
+cb_line=$(info 20 100 22)
+echo "  restored: $cb_line"
+case "$cb_line" in *"Flux Controller at 20,100,22:"*) ;; *) fail "the placed successor does not read back as a controller: $cb_line" ;; esac
+[ "$(network_of "$cb_line")" = 4242 ] || fail "the placed successor reads network $(network_of "$cb_line"), expected 4242: $cb_line"
+if [ "$SELFTEST" = 1 ]; then
+    echo "  SELFTEST: expecting the restored controller to be unlinked (this must fail)"
+    [ "$(network_of "$cb_line")" != none ] || fail "SELFTEST flipped: the restored controller reads network none, as it should"
+fi
+
+echo "== CB2: an untouched controller drops plain =="
+ctrl command "clear @s fluxnetworks:flux_controller" >/dev/null
+ctrl wait 6 >/dev/null
+[ "$(in_count fluxnetworks:flux_controller)" = 0 ] \
+    || fail "could not clear controller items before CB2: $(ctrl inventory | jq -c .counts)"
+place 22 100 22 fluxnetworks:flux_controller
+bk_break 22 100 22
+if [ "$(in_count fluxnetworks:flux_controller)" -lt 1 ]; then
+    echo "  untouched controller drop not collected yet; entities: $(ctrl entities 12 item | jq -c '[.entities[] | select(.item)] | map({pos, item})')" >&2
+    ctrl collect 8 >/dev/null 2>&1 || true
+    ctrl wait 10 >/dev/null
+    ctrl tp 22.5 100 22.5 >/dev/null
+    ctrl wait 20 >/dev/null
+    ctrl collect 8 >/dev/null 2>&1 || true
+    ctrl wait 10 >/dev/null
+fi
+[ "$(in_count fluxnetworks:flux_controller)" -ge 1 ] \
+    || fail "the broken untouched controller dropped no item: $(ctrl inventory | jq -c .counts)"
+bk_parse fluxnetworks:flux_controller plain
+echo "CONTROLLERBE: a joined controller kept network 4242 config-only through break and place, an untouched controller dropped plain"
 ctrl command "gamemode creative" >/dev/null
 echo "BREAKKEEP: a loaded storage kept its exact FE/network/priority through break and place, an empty device dropped plain, a wipe kept 7654321 FE with its config gone, and six carried basics upgraded to a herculean holding 600000 FE on network 55"
 
-echo "PASS: redstone between bedrock or a flux block and obsidian becomes flux dust on a left-click (a stone base is refused, an empty press does nothing, 576 redstone gives 512 dust and leaves a stack), all seven carried shaped recipes craft with their declared id and count and consume their ingredients (two wrong patterns stay empty), the two storage upgrades and six config wipes craft with their declared ids and counts and consume their ingredients (four wrong patterns stay empty), an unlinked network moved nothing; joined, the plug drained the source at 120,000 FE/t, the network carried it two blocks to the point, the point filled the receiver, FE was conserved, a point on another network carried nothing, a full receiver refused more, and breaking a device keeps its energy/settings (loaded 1234567 FE on network 4242 restored exactly, empty plain, wipe kept energy, upgrade summed six carried basics)"
+echo "PASS: redstone between bedrock or a flux block and obsidian becomes flux dust on a left-click (a stone base is refused, an empty press does nothing, 576 redstone gives 512 dust and leaves a stack), all seven carried shaped recipes craft with their declared id and count and consume their ingredients (two wrong patterns stay empty), the two storage upgrades and six config wipes craft with their declared ids and counts and consume their ingredients (four wrong patterns stay empty), an unlinked network moved nothing; joined, the plug drained the source at 120,000 FE/t, the network carried it two blocks to the point, the point filled the receiver, FE was conserved, a point on another network carried nothing, a full receiver refused more, and breaking a device keeps its energy/settings (loaded 1234567 FE on network 4242 restored exactly, empty plain, wipe kept energy, upgrade summed six carried basics, and a joined controller kept network 4242 config-only through break and place)"

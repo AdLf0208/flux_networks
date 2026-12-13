@@ -568,6 +568,63 @@ pub fn clamp_stored_energy(energy: i64, capacity: i32) -> i32 {
     i32::try_from(energy.clamp(0, i64::from(capacity))).unwrap_or(i32::MAX)
 }
 
+// ---- slice 5: the controller's configuration carry (gap 7, last part) ---------------------
+
+/// A flux controller's saved configuration: the settings upstream's
+/// `TileFluxDevice` persists for every device (`network_id`, `priority`,
+/// `surge_mode`, `limit`), without an energy buffer. The port declares no
+/// `block_energy` for the controller (upstream registers `EnergyStorage.BLOCK`
+/// only for plug/point either), so this carry is config-only: there is no
+/// stored energy to sum or clamp, which is exactly what the tests pin.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ControllerConfig {
+    /// The network it joined ([`INVALID_NETWORK`] when unlinked).
+    pub network: i32,
+    /// The user's priority; negative is allowed.
+    pub priority: i32,
+    /// Surge mode.
+    pub surge: bool,
+    /// The transfer limit it starts with ([`DEFAULT_LIMIT`], upstream's
+    /// `FluxConfig.defaultLimit`, its handler's initial limit).
+    pub limit: i32,
+}
+
+impl ControllerConfig {
+    /// A fresh controller joined to `network`, at upstream's defaults.
+    pub fn new(network: i32) -> Self {
+        Self {
+            network,
+            priority: 0,
+            surge: false,
+            limit: DEFAULT_LIMIT,
+        }
+    }
+
+    /// Pull the stored values into their allowed ranges: priority to the user
+    /// range, limit to non-negative. Unlike a device there is no buffer
+    /// capacity above the limit (`TransferHandler.setLimit` is `max(0, limit)`).
+    pub fn clamp(&mut self) {
+        self.priority = clamp_priority(self.priority);
+        self.limit = self.limit.max(0);
+    }
+}
+
+/// The carry a broken controller's item takes, or `None` when the controller
+/// is untouched (no network, default priority and limit, no surge): an
+/// untouched controller drops plain, as an untouched device does.
+pub fn carried_controller(config: &ControllerConfig) -> Option<ControllerConfig> {
+    let mut clamped = *config;
+    clamped.clamp();
+    if clamped.network == INVALID_NETWORK
+        && clamped.priority == 0
+        && !clamped.surge
+        && clamped.limit == DEFAULT_LIMIT
+    {
+        return None;
+    }
+    Some(clamped)
+}
+
 /// `TransferHandler.setLimit`: never negative, never above the buffer.
 pub fn clamp_limit(limit: i32, capacity: i32) -> i32 {
     limit.clamp(0, capacity)
@@ -1225,6 +1282,56 @@ mod tests {
             HERCULEAN_CAPACITY
         );
         assert_eq!(clamp_stored_energy(500, 0), 0, "no capacity, no energy");
+    }
+
+    // ---- slice 5: the controller carries its configuration only (gap 7, last part) ---------
+
+    /// A controller joined to network 4242 carries exactly that configuration: network,
+    /// priority, surge and limit — and nothing else, because the port declares no energy
+    /// buffer for the controller (there is no energy field to clamp).
+    #[test]
+    fn a_joined_controller_carries_its_config_only() {
+        let config = ControllerConfig::new(4242);
+        let carry = carried_controller(&config).expect("a joined controller carries");
+        assert_eq!(carry.network, 4242);
+        assert_eq!(carry.priority, 0);
+        assert!(!carry.surge);
+        assert_eq!(carry.limit, DEFAULT_LIMIT);
+    }
+
+    /// The controller carry clamps priority to the user range and the limit to
+    /// non-negative (upstream `setLimit` is `max(0, limit)`, with no capacity above it);
+    /// the network id and surge mode pass through untouched.
+    #[test]
+    fn the_controller_carry_clamps_priority_and_limit() {
+        let mut config = ControllerConfig::new(4242);
+        config.priority = 50_000;
+        config.limit = -5;
+        config.surge = true;
+        let carry = carried_controller(&config).expect("a doctored controller carries");
+        assert_eq!(carry.priority, PRI_USER_MAX);
+        assert_eq!(
+            carry.limit, 0,
+            "no buffer capacity caps the controller's limit"
+        );
+        assert_eq!(carry.network, 4242);
+        assert!(carry.surge);
+    }
+
+    /// An untouched controller (no network, default priority/limit, no surge) carries
+    /// nothing and drops plain, as an untouched device does in slice 4.
+    #[test]
+    fn an_untouched_controller_carries_nothing() {
+        assert_eq!(
+            carried_controller(&ControllerConfig::new(INVALID_NETWORK)),
+            None
+        );
+        let mut doctored = ControllerConfig::new(INVALID_NETWORK);
+        doctored.limit = 1;
+        assert!(
+            carried_controller(&doctored).is_some(),
+            "one changed setting is a configuration worth carrying"
+        );
     }
 
     #[test]

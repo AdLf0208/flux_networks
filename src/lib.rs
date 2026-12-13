@@ -37,12 +37,12 @@ use mod_api::{
 };
 
 use crate::runtime::{
-    BASIC_CAPACITY, BASIC_TRANSFER, ConfigWipe, DEFAULT_LIMIT, Device, DeviceCarry, DeviceKind,
-    GARGANTUAN_CAPACITY, GARGANTUAN_TRANSFER, GapAfter, HERCULEAN_CAPACITY, HERCULEAN_TRANSFER,
-    INVALID_NETWORK, PatternCell, StorageUpgrade, carried_device, clamp_priority,
-    clamp_stored_energy, comparator_strength, created_dust, creation_particles, gap_after,
-    plan_cycle, plug_pull, point_push, pull_cap, storage_config_source, summed_energy,
-    wipe_preserves_energy,
+    BASIC_CAPACITY, BASIC_TRANSFER, ConfigWipe, ControllerConfig, DEFAULT_LIMIT, Device,
+    DeviceCarry, DeviceKind, GARGANTUAN_CAPACITY, GARGANTUAN_TRANSFER, GapAfter,
+    HERCULEAN_CAPACITY, HERCULEAN_TRANSFER, INVALID_NETWORK, PRI_GAIN_MAX, PatternCell,
+    StorageUpgrade, carried_controller, carried_device, clamp_priority, clamp_stored_energy,
+    comparator_strength, created_dust, creation_particles, gap_after, plan_cycle, plug_pull,
+    point_push, pull_cap, storage_config_source, summed_energy, wipe_preserves_energy,
 };
 
 /// The five devices (`RegistryBlocks` in the jar): a plug, a point and the three storages.
@@ -51,7 +51,9 @@ const POINT: &str = "fluxnetworks:flux_point";
 const BASIC_STORAGE: &str = "fluxnetworks:basic_flux_storage";
 const HERCULEAN_STORAGE: &str = "fluxnetworks:herculean_flux_storage";
 const GARGANTUAN_STORAGE: &str = "fluxnetworks:gargantuan_flux_storage";
-/// The carried but inert controller, named by the readout so a player knows why it does nothing.
+/// The controller: since slice 5 it declares a block entity for its configuration
+/// (upstream's `TileFluxController` is a `TileFluxDevice`), but no energy buffer and
+/// no cycle membership — its wireless charging stays unported.
 const CONTROLLER: &str = "fluxnetworks:flux_controller";
 
 /// The blocks and the item the "creating flux" mechanic names (upstream's `Blocks.OBSIDIAN`,
@@ -79,9 +81,6 @@ static CREATION_KEYS: OnceLock<CreationKeys> = OnceLock::new();
 /// Answer of the readout when the position holds no device (byte-identical to 0.1.0, which the
 /// e2e asserts on).
 const NO_DEVICE: &str = "No Flux Networks device there.";
-/// The controller's answer: carried, no behaviour in this slice.
-const CONTROLLER_LINE: &str = "Flux Controller: carried, no network behaviour in slice 1.";
-
 /// The five blocks this package gives a block entity and an energy buffer, with the buffer's
 /// capacity and per-call insert/extract: a plug's and a point's one cycle's limit, a storage its
 /// tier's capacity and transfer.
@@ -321,6 +320,71 @@ fn carry_patch(carry: &DeviceCarry, type_id: &str) -> Compound {
         STORED_ENERGY_COMPONENT.into(),
         Tag::Long(i64::from(carry.energy)),
     );
+    patch.insert(DEVICE_CONFIG_COMPONENT.into(), Tag::Compound(config));
+    patch
+}
+
+// ---- slice 5: the controller's configuration (gap 7, last part) -----------------------------
+//
+// Upstream's `TileFluxController` is a `TileFluxDevice`: it persists `network_id`,
+// `priority`, `surge_mode` and `limit`, and its loot copies them as `device_config`.
+// This port declares that block entity (in `register`) but no energy buffer and no
+// ticking part: the controller takes no part in the energy cycle, and its wireless
+// charging — the buffer upstream's handler charges players' items from — is not
+// ported. The carry is therefore config-only: `device_config` plus the
+// `block_entity_data` payload placement merges, with no `energy` and no
+// `stored_energy` (there is no buffer to clamp). An untouched controller drops plain.
+
+/// A controller's configuration, read from its saved compound at upstream's defaults
+/// (`network_id` absent means unlinked, `limit` absent means the default limit).
+fn controller_config_from(nbt: &Compound) -> ControllerConfig {
+    let mut config = ControllerConfig::new(read_int_or(nbt, "network_id", INVALID_NETWORK));
+    config.priority = read_int(nbt, "priority");
+    config.surge = read_flag(nbt, "surge_mode");
+    config.limit = read_int_or(nbt, "limit", DEFAULT_LIMIT);
+    config.clamp();
+    config
+}
+
+/// A controller's status line: the network a player joined it to, read back exact,
+/// with the surge priority answered as a device's readout answers it. There is no
+/// FE buffer in the line because the controller declares none.
+fn controller_status_line(config: &ControllerConfig, pos: [i32; 3], time: i64) -> String {
+    let network = if config.network == INVALID_NETWORK {
+        "none".to_owned()
+    } else {
+        config.network.to_string()
+    };
+    let priority = if config.surge {
+        PRI_GAIN_MAX
+    } else {
+        config.priority
+    };
+    format!(
+        "Flux Controller at {},{},{}: network {}, limit {} FE/t, priority {}, t={}",
+        pos[0], pos[1], pos[2], network, config.limit, priority, time
+    )
+}
+
+/// The component patch a broken controller's drop carries: its configuration as
+/// `device_config`, and the same settings as the `minecraft:block_entity_data`
+/// payload vanilla placement merges into the successor's block entity. No
+/// `stored_energy` and no payload `energy`: the carry is config-only.
+fn controller_carry_patch(carry: &ControllerConfig, type_id: &str) -> Compound {
+    let mut config = Compound::new();
+    config.insert("network_id".into(), Tag::Int(carry.network));
+    config.insert("priority".into(), Tag::Int(carry.priority));
+    config.insert("surge_mode".into(), Tag::Byte(i8::from(carry.surge)));
+    config.insert("limit".into(), Tag::Int(carry.limit));
+    let mut payload = Compound::new();
+    payload.insert("id".into(), Tag::String(type_id.into()));
+    for key in ["network_id", "priority", "surge_mode", "limit"] {
+        if let Some(tag) = config.get(&key.into()) {
+            payload.insert(key.into(), tag.clone());
+        }
+    }
+    let mut patch = Compound::new();
+    patch.insert(BLOCK_ENTITY_DATA_COMPONENT.into(), Tag::Compound(payload));
     patch.insert(DEVICE_CONFIG_COMPONENT.into(), Tag::Compound(config));
     patch
 }
@@ -996,6 +1060,16 @@ impl Hooks for Mod {
             r.block_entity_part(&kind, DevicePart)
                 .expect("a block entity type this mod declares takes its own part");
         }
+        // Slice 5: the controller's block entity type — declared per block like the
+        // devices', so its payload `id` is its block id — but with no `block_energy`
+        // buffer and a non-ticking part: it persists its configuration and takes no
+        // part in the energy cycle.
+        let controller_kind = r
+            .block_entity_type(CONTROLLER)
+            .blocks(&[CONTROLLER])
+            .build();
+        r.block_entity_part(&controller_kind, ControllerPart)
+            .expect("a block entity type this mod declares takes its own part");
     }
 
     /// Before content loads: register the two component ids the crafting kinds carry, so a
@@ -1213,28 +1287,32 @@ impl Hooks for Mod {
     /// block entity. The saved compound rides as `minecraft:block_entity_data` (vanilla
     /// placement merges it; the payload's `id` is the block id, the type declared for it in
     /// `register`), and the two crafting components ride beside it. An untouched device
-    /// carries nothing and drops plain; the controller declares no block entity in this
-    /// port, so its drop stays plain (`blocked(no-controller-block-entity)`, gate log).
+    /// carries nothing and drops plain. Slice 5: the controller's drop carries its
+    /// configuration only (`device_config` + the payload, no energy — it declares no
+    /// buffer), and an untouched controller likewise drops plain.
     fn block_drops(&self, level: &dyn LevelHost, event: &mut BlockDropsEvent<'_>) -> Flow {
         let Some(block) = level.state_block(event.state).map(str::to_owned) else {
             return Flow::Continue;
         };
-        if device_kind(&block).is_none() {
-            return Flow::Continue;
-        }
         let Some(entity) = event.block_entity else {
             return Flow::Continue;
         };
         let Some(saved) = level.block_entity_data(entity) else {
             return Flow::Continue;
         };
-        let Some(device) = device_from(&block, &saved) else {
-            return Flow::Continue;
+        let patch = if block == CONTROLLER {
+            carried_controller(&controller_config_from(&saved))
+                .map(|carry| controller_carry_patch(&carry, &block))
+        } else if device_kind(&block).is_some() {
+            match (device_from(&block, &saved), buffer_of(&block)) {
+                (Some(device), Some(buffer)) => carried_device(&device, buffer.max_insert)
+                    .map(|carry| carry_patch(&carry, &block)),
+                _ => None,
+            }
+        } else {
+            None
         };
-        let Some(buffer) = buffer_of(&block) else {
-            return Flow::Continue;
-        };
-        let Some(carry) = carried_device(&device, buffer.max_insert) else {
+        let Some(patch) = patch else {
             return Flow::Continue;
         };
         let Some(keys) = DEVICE_ITEMS.get() else {
@@ -1243,7 +1321,6 @@ impl Hooks for Mod {
         let Some(item) = keys.key(&block) else {
             return Flow::Continue;
         };
-        let patch = carry_patch(&carry, &block);
         for drop in event.drops.iter_mut() {
             if drop.stack.item() == item {
                 let _ = drop.stack.apply_components(&patch);
@@ -1304,6 +1381,25 @@ impl BlockEntityPart for DevicePart {
         };
         queue(level, event.pos);
         *event.reply = BlockEntityTickReply::Unchanged;
+    }
+}
+
+/// The controller's block entity (slice 5): it starts with an empty compound and
+/// does not tick — it persists its configuration for the command surface, the
+/// readout and the break carry, and queues nothing for the network pass.
+struct ControllerPart;
+
+#[mod_api::horizon_part]
+impl BlockPart for ControllerPart {}
+
+#[mod_api::horizon_part]
+impl BlockEntityPart for ControllerPart {
+    fn block_entity(
+        &self,
+        _level: LevelSide,
+        _event: &mut BlockEntityEvent<'_>,
+    ) -> Option<Compound> {
+        Some(Compound::new())
     }
 }
 
@@ -1654,7 +1750,9 @@ fn readout(host: &mut dyn ServerHost, level: LevelRef, pos: [i32; 3]) -> String 
     let data = entity.data(host).unwrap_or_default();
     match device_from(&block, &data) {
         Some(device) => status_line(&device, pos, time),
-        None if block == CONTROLLER => CONTROLLER_LINE.to_owned(),
+        None if block == CONTROLLER => {
+            controller_status_line(&controller_config_from(&data), pos, time)
+        }
         None => NO_DEVICE.to_owned(),
     }
 }
@@ -1680,6 +1778,8 @@ fn set_energy(
 }
 
 /// Writes one int setting of the device at `pos` (`/fluxnetworks network|priority`).
+/// The controller joins a network by the same surface (slice 5): it is not an energy
+/// device, but its saved compound carries the same `network_id`/`priority` settings.
 fn set_device_int(
     host: &mut dyn ServerHost,
     level: LevelRef,
@@ -1690,7 +1790,7 @@ fn set_device_int(
     let Some(block) = block_at(host, level, pos) else {
         return false;
     };
-    if device_kind(&block).is_none() {
+    if device_kind(&block).is_none() && block != CONTROLLER {
         return false;
     }
     let Some(entity) = host.block_entity(level, pos) else {
@@ -2090,6 +2190,77 @@ mod tests {
             wiped.get(&"network_id".into()),
             None,
             "a wiped device rejoins no network"
+        );
+    }
+
+    /// Slice 5: a controller read from its compound keeps its network, priority, surge
+    /// and limit at upstream's defaults, and its status line is the line the e2e parses
+    /// for `network <id>,` — with no FE buffer in it, because it declares none.
+    #[test]
+    fn a_controller_read_from_its_compound_keeps_its_config() {
+        let mut nbt = Compound::new();
+        nbt.insert("network_id".into(), Tag::Int(4242));
+        nbt.insert("priority".into(), Tag::Int(37));
+        nbt.insert("surge_mode".into(), Tag::Byte(1));
+        nbt.insert("limit".into(), Tag::Int(800_000));
+        nbt.insert("energy".into(), Tag::Int(999));
+        let config = controller_config_from(&nbt);
+        assert_eq!(config.network, 4242);
+        assert_eq!(config.priority, 37);
+        assert!(config.surge);
+        assert_eq!(config.limit, 800_000);
+        assert_eq!(
+            controller_status_line(&config, [24, 100, 18], 99),
+            "Flux Controller at 24,100,18: network 4242, limit 800000 FE/t, priority 100000, t=99",
+            "surge mode answers the gain priority, as a device's readout does"
+        );
+
+        let fresh = controller_config_from(&Compound::new());
+        assert_eq!(fresh, ControllerConfig::new(INVALID_NETWORK));
+        assert_eq!(
+            controller_status_line(&fresh, [24, 100, 18], 7),
+            "Flux Controller at 24,100,18: network none, limit 800000 FE/t, priority 0, t=7"
+        );
+        assert_eq!(
+            device_from(CONTROLLER, &nbt),
+            None,
+            "the controller is still not an energy device of the network cycle"
+        );
+        assert_eq!(
+            buffer_of(CONTROLLER),
+            None,
+            "the controller declares no energy buffer to clamp or carry"
+        );
+    }
+
+    /// Slice 5: a broken joined controller's drop patch carries its configuration as
+    /// `device_config` and as the payload vanilla placement applies — and no stored
+    /// energy and no payload `energy`, because the carry is config-only.
+    #[test]
+    fn a_broken_controllers_patch_carries_config_without_energy() {
+        let tag = |compound: &Compound, key: &str| compound.get(&key.into()).cloned();
+        let carry =
+            carried_controller(&ControllerConfig::new(4242)).expect("a joined controller carries");
+        let patch = controller_carry_patch(&carry, CONTROLLER);
+
+        let Some(Tag::Compound(payload)) = tag(&patch, BLOCK_ENTITY_DATA_COMPONENT) else {
+            panic!("the drop carries block-entity data: {patch:?}");
+        };
+        assert_eq!(tag(&payload, "id"), Some(Tag::String(CONTROLLER.into())));
+        assert_eq!(tag(&payload, "network_id"), Some(Tag::Int(4242)));
+        assert_eq!(
+            payload.get(&"energy".into()),
+            None,
+            "config-only: no energy key"
+        );
+        let Some(Tag::Compound(config)) = tag(&patch, DEVICE_CONFIG_COMPONENT) else {
+            panic!("the drop carries its device configuration: {patch:?}");
+        };
+        assert_eq!(tag(&config, "network_id"), Some(Tag::Int(4242)));
+        assert_eq!(
+            patch.get(&STORED_ENERGY_COMPONENT.into()),
+            None,
+            "config-only: no stored energy rides along"
         );
     }
 }

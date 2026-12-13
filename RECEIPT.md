@@ -1,11 +1,11 @@
-# Package receipt — fluxnetworks 0.2.5
+# Package receipt — fluxnetworks 0.2.6
 
 | field | value |
 |---|---|
-| version | `0.2.5` |
+| version | `0.2.6` |
 | file | `fluxnetworks.hmod` |
-| bytes | 152,808 |
-| sha256 | `f6ac7e5814ce794255a8bdd5d002b95bb574c1305d7913f5cb842ab5912a5c31` |
+| bytes | 155,223 |
+| sha256 | `585d6f67682e944435f40f0078b2b49c0235eca6bbc51ad3686e4fd2b6f1c671` |
 | source | this tag — the tree here is the source that produced the archive |
 | game | 26.3 |
 | horizon | `11cd4438f756aa5ed1fb90802dfde0cf7a9e38be` |

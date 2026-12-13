@@ -1344,16 +1344,172 @@ Skills: superpowers/using-superpowers, writing-plans, test-driven-development, s
 Package: `fluxnetworks.hmod`, **152,808 B**, sha256
 `f6ac7e5814ce794255a8bdd5d002b95bb574c1305d7913f5cb842ab5912a5c31`.
 
+## Slice 5 — the controller block entity and its configuration carry (gap 7 closed, 0.2.6)
+
+**Pin:** Horizon `11cd4438f756aa5ed1fb90802dfde0cf7a9e38be` + horizon-mixins
+`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`, `package_format` 6, `content_api` "0.2".
+**Version 0.2.6.** Class `content`, tier `machines`, licence MIT rank 0, unchanged.
+No publishing in this slice (0.2.5 was just published on the retained PR).
+
+### Gate first (jar semantics + pin surfaces, before any edit)
+
+Evidence: `ports/_shared/evidence/fluxnetworks/controllerbe/gate.md` (and
+`probe-controller.log`). Jar: the `flux_controller` loot table copies
+`device_config` + `stored_energy` from the block entity, as the five devices
+do. Upstream (`1.21` @ `ea8b6e0`, analysis clone deleted after the gate was
+recorded): `RegistryBlockEntityTypes` registers `FLUX_CONTROLLER`
+(`TileFluxController`, a `TileFluxDevice`); `mNetworkID` persists as
+`network_id`; `collectImplicitComponents` always writes the configuration and
+`stored_energy`; `applyImplicitComponents` restores the network id from the
+configuration. Pin surfaces at 11cd443, measured per part: `Registrar::
+block_entity_type` + `block_entity_part` (the five devices' route),
+`Hooks::block_drops` v2 + `LevelHost::block_entity_data`, vanilla placement
+merging `minecraft:block_entity_data` when the payload id names the type, the
+existing `/fluxnetworks network` command surface, and `ctl` inventory /
+`/data get` component readback — all present. The controller's block template
+is `minecraft:iron_block`, identical to `flux_plug`'s.
+
+One upstream fact shapes the slice: the controller's handler does hold a
+transfer buffer upstream — it is the wireless-charging demand buffer — but
+this slice ports no wireless charging and declares no energy buffer for the
+controller (upstream likewise registers `EnergyStorage.BLOCK` only for
+plug/point). The carry is therefore config-only: there is no energy to clamp.
+
+### What changed
+
+| File | Change |
+|---|---|
+| `src/runtime.rs` | `ControllerConfig` (network/priority/surge/limit, defaults, clamp: priority to the user range, limit to non-negative with no capacity above it) and `carried_controller` (untouched -> `None`) — 3 tests |
+| `src/lib.rs` | controller block entity type declared in `register` (no `block_energy`); non-ticking `ControllerPart`; controller readout line; `network`/`priority` commands accept the controller; `block_drops` controller branch attaching `device_config` + payload and no `stored_energy` — 2 glue tests |
+| `tools/parse_carry.py`, `tools/e2e.sh` | `config <network>` parse mode (device_config + payload network exact, payload energy and stored_energy absent); CB1/CB2 phases after BK4 |
+| `horizon-mod.toml`, `Cargo.toml` | 0.2.5 -> **0.2.6** |
+
+### Harness iterations (recorded, not hidden)
+
+Two failed main-leg runs (`e2e-launcher-fail1.log`, `e2e-launcher-fail2.log`)
+were harness defects, not product defects: a survival break's drop ejects
+east of its cell, and the first CB cells sat at the arena floor edge
+(fill -8..24), so the drop fell off the edge to the terrain below (entities
+dump: item at y=82) and the recovery teleport at x=26 dropped the player off
+the edge too. The probe (`probe-controller.sh`) measured the mechanism
+directly — `/data get block` reads `{network_id: 4242, id:
+"fluxnetworks:flux_controller"}`, the break reply drops
+`{fluxnetworks:flux_controller: 1}` carrying `device_config` with
+`network_id: 4242` and no `stored_energy` — and the CB cells moved inside the
+floor (18,100,22 -> successor 20,100,22; untouched at 22,100,22), after which
+the main leg passed. The recovery-collect with an entities dump stays in the
+harness so a future miss says where the drop went.
+
+### TDD and ladder
+
+Runtime red first: `ControllerConfig` tests failed to compile (8 errors,
+`carried-controller-red.log`, TEST_EXIT:101), then green. Glue red the same
+way (`glue-red.log`, TEST_EXIT:101: missing `controller_config_from`,
+`controller_status_line`, `controller_carry_patch`), then green. Final
+bytes: **58 passed** (was 53), clippy `-D warnings` clean, `cargo fmt
+--check` clean (`final-test-clippy.log`, `fmt.log`). Package built twice
+byte-identical in one lease and delivered to the port root: **155,223 B**,
+sha256 `585d6f67682e944435f40f0078b2b49c0235eca6bbc51ad3686e4fd2b6f1c671`,
+135 entries, no packed `Cargo.lock`; `check` and `fits` exit 0
+(`11cd443 made for`, `check-fits-forwarded.log`); `verify-sdk-package.py`
+1/1 (`verify.log`). Carry `--check` shows only the 7 known loot DIFFs
+(`carry-check.log`). Routing per step: `BUILD_LOCAL` unset forwarded first
+for test/clippy/fmt-check/check/fits (remote runner, slot ids in the logs);
+the two package builds ran local because a forwarded build lands in the
+remote `target/` and does not pull the `.hmod` back (measured slice 4);
+`cargo fmt` itself ran as one direct local run after its slot waiter was
+terminated waiting (no lease held; fmt compiles nothing and writes only
+this port's sources — `fmt-direct.log`), then the forwarded check confirmed
+it; e2e legs ran local on the launcher export, as in slices 3-4. One build
+harness slip was caught by sha: the first package lease copied the stale
+port-root 0.2.5 file instead of `target/horizon-mod/` (the identical sha
+gave it away); the corrected double build above (`sdk-build-correct.log`)
+is the delivered bytes. `src/runtime.rs` in the package matches the tree
+(verify above).
+
+### In-game proof (launcher-built game, native-11cd443-997cbc588e10)
+
+Evidence `ports/_shared/evidence/fluxnetworks/controllerbe/` (copies in
+`ports/_shared/evidence/fluxnetworks-e2e/e2e-controllerbe-*.log`): main leg
+**PASS + EXIT:0**, unmodded control **FAIL + EXIT:1**
+(`FAIL: the redstone was not consumed (8 left)`), `SELFTEST=1` **FAIL +
+EXIT:1**. Verbatim CB lines from the PASS leg:
+
+```
+fresh: Flux Controller at 18,100,22: network none, limit 800000 FE/t, priority 0, t=4947
+network(18,100,22) = Flux Controller at 18,100,22: network 4242, limit 800000 FE/t, priority 0, t=4954
+carried fluxnetworks:flux_controller: energy=none network=4242 stored_energy=none has_config=1 block_entity_data=1
+held components: {"fluxnetworks:device_config":{limit:800000,network_id:4242,priority:0,surge_mode:0b}}
+restored: Flux Controller at 20,100,22: network 4242, limit 800000 FE/t, priority 0, t=5138
+carried fluxnetworks:flux_controller: energy=none network=none stored_energy=none has_config=0 block_entity_data=0
+CONTROLLERBE: a joined controller kept network 4242 config-only through break and place, an untouched controller dropped plain
+```
+
+The `/data get entity @s Inventory` line in the same leg carries
+`"fluxnetworks:device_config": {network_id: 4242, ...}` beside the
+`minecraft:block_entity_data` payload (id `fluxnetworks:flux_controller`,
+no `energy` key), parsed exact by `parse_carry.py config 4242`. BK1-BK4,
+the recipetypes legs and the transfer legs are green in the same run
+(`source: -1200000 FE in 10 ticks; receiver: +1320000 FE in 11 ticks;
+network holds 16000000 FE`). The SELFTEST leg still flips at the slice-2
+stone-base assertion (script order), as in slices 3-4; CB1 carries its own
+flipped expectation behind it.
+
+### Coverage (gap 7 completion)
+
+| Family | State | Where |
+|---|---|---|
+| controller BE declaration | **tested** | fresh controller reads `network none` via `/fluxnetworks info`; probe `/data get block` line shows `network_id: 4242, id: "fluxnetworks:flux_controller"` after the join |
+| controller joins a network by command | **tested** | CB1: `network(18,100,22) = ... network 4242 ...` parsed reply, then break/place/readback |
+| controller break carry (config-only) | **tested** | CB1: `/data get` parses `device_config{network_id:4242}` exact, no stored_energy, no payload energy; successor reads network 4242 |
+| untouched controller drops plain | **tested** | CB2: no components on the drop |
+| slice-4 controller row `blocked(no-controller-block-entity)` | **resolved** | this slice; the slice-4 row above is history |
+| controller wireless charging / transfer buffer | **not ported** | unchanged recorded gap; upstream's buffer is the charging demand buffer, and this slice declares no buffer for the controller |
+
+### Deviations
+
+1. **No `stored_energy` on a controller drop**, where upstream's loot copies
+   it (its buffer). The port declares no buffer for the controller, so there
+   is nothing to carry; the placed result is identical because the
+   configuration carries no energy (slice 5's config-only rule, unit-pinned).
+2. **An untouched controller drops plain** (no components), where upstream
+   always writes both. Same slice-4 deviation, same reason: defaults apply
+   on place.
+3. **The controller readout has no FE fields** (`network ..., limit ...,
+   priority ..., t=...`): it declares no buffer to report. The network and
+   priority parsers read it exactly as a device line.
+4. **No surge command exists** (as before for devices): surge persists when
+   a carried payload sets it and answers the gain priority in the readout;
+   `/fluxnetworks network|priority` are the join surface this slice proves.
+
+### Changelog for 0.2.6
+
+> The flux controller now declares its block entity: joined to a network by
+> the network command and read back by info, a survival break drops it
+> carrying its device configuration (network, priority, surge, limit) as
+> device_config plus its block-entity payload, and placing the drop restores
+> the same network; an untouched controller drops plain. No energy buffer is
+> declared for the controller, so the carry is config-only with no
+> stored energy. Package 155223 B, sha256
+> 585d6f67682e944435f40f0078b2b49c0235eca6bbc51ad3686e4fd2b6f1c671,
+> check and fits exit 0, verify-sdk-package 1/1, 58 tests.
+
+Skills: superpowers/using-superpowers, writing-plans, test-driven-development, systematic-debugging, verification-before-completion; BeautifulRust/rust-best-practices
+
+Package: `fluxnetworks.hmod`, **155,223 B**, sha256
+`585d6f67682e944435f40f0078b2b49c0235eca6bbc51ad3686e4fd2b6f1c671`.
+
 ## Next slice
 
-The controller is the last gap-7 part: upstream's `TileFluxController` is a
-`TileFluxDevice` whose loot copies its configuration, but the port declares no
-block entity for `flux_controller`, so its drop stays plain
-(`blocked(no-controller-block-entity)`). It fits the `machines` tier (one more
-declared block entity beside the five devices, no new hook family). In-game
-proof: place the controller, join it to network 4242 through the existing
-command surface, survival-break it with an iron pickaxe, parse the dropped
-stack's `device_config` (network_id 4242) from the `/data get` line, place the
-drop, and read network 4242 back from `/fluxnetworks info` at the new
-position. TDD-red first on the controller's carry rule (config-only carry: no
-energy buffer exists to clamp).
+Controller wireless charging, gate first: upstream's `FluxControllerHandler`
+is a point-like consumer whose `mDesired` is what chargeable stacks in
+network members' hands can take (`chargeAllItems`), fed by the cycle like a
+point and drained into those stacks on cycle end. It fits the `machines`
+tier (the controller becomes a cycle member with a buffer; no new hook
+family if the pin's item-energy capability can read a held stack). Gate:
+measure the pin's held-stack energy read/capability surface first — absent
+-> `blocked(<symbol>)` with 0.2.6 green. In-game assertion if the gate
+opens: a player holding a chargeable stack beside a joined
+plug/source/controller gains the exact FE the source loses over a measured
+tick window (parsed from the stack's energy before/after), with a
+controller on another network as the differential that gains nothing.
