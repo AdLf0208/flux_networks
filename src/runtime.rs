@@ -869,6 +869,136 @@ pub fn storage_item_buffer(block: &str) -> Option<(i32, i32, i32)> {
     }
 }
 
+// ---- slice 9: the block/item blacklist (`FluxConfig` `[blacklist]`, upstream `EnergyUtils`) --
+
+/// `FluxConfig.Server`'s `[blacklist]` defaults: one block
+/// (`actuallyadditions:block_phantom_energyface`, `FluxConfig.java:225`) and
+/// no items (the item list's sole default entry is `""`, which
+/// `EnergyUtils.reloadBlacklist`'s skip rule drops, `:230`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BlacklistConfig {
+    /// Block ids flux devices must not connect to as outside blocks
+    /// (`EnergyUtils.BLOCK_BLACKLIST`): a plug never pulls from one and a
+    /// point never pushes into one.
+    pub blocks: Vec<String>,
+    /// Item ids wireless charging must not charge
+    /// (`EnergyUtils.ITEM_BLACKLIST`): the controller's item gate.
+    pub items: Vec<String>,
+}
+
+impl Default for BlacklistConfig {
+    fn default() -> Self {
+        Self {
+            blocks: vec!["actuallyadditions:block_phantom_energyface".to_owned()],
+            items: Vec::new(),
+        }
+    }
+}
+
+/// One blacklist entry as `EnergyUtils.reloadBlacklist` accepts it
+/// (`ResourceLocation.parse` + registry lookup): a `namespace:path` id in
+/// the registry's spelling. Empty and malformed entries are skipped, as
+/// upstream skips them (with the bad-formatting warning this port has no
+/// logger for); a well-formed id no block carries simply never matches.
+fn blacklist_entry(written: &str) -> Option<String> {
+    let entry = written.trim();
+    let (namespace, path) = entry.split_once(':')?;
+    let valid = |part: &str, extra: &str| {
+        !part.is_empty()
+            && part
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || extra.contains(b as char))
+    };
+    if valid(namespace, "_.-") && valid(path, "_./-") {
+        Some(entry.to_owned())
+    } else {
+        None
+    }
+}
+
+/// The quoted strings of one TOML array value, in file order.
+fn quoted_entries(value: &str) -> Vec<String> {
+    let mut entries = Vec::new();
+    let mut rest = value;
+    while let Some(open) = rest.find('"') {
+        let after = &rest[open + 1..];
+        let Some(close) = after.find('"') else {
+            break;
+        };
+        entries.push(after[..close].to_owned());
+        rest = &after[close + 1..];
+    }
+    entries
+}
+
+/// Parse the registered server config's `[blacklist]` lists. A key the file
+/// carries replaces its default whole (an explicit `[]` is an empty list);
+/// a key it omits keeps the upstream default, as NeoForge fills the spec's
+/// default for a missing key. Unknown keys are ignored, so a file carrying
+/// upstream's other `FluxConfig` sections parses fine.
+#[must_use]
+pub fn parse_blacklist_config(text: &str) -> BlacklistConfig {
+    let mut config = BlacklistConfig::default();
+    for raw in text.lines() {
+        let Some((key, value)) = raw.split_once('=') else {
+            continue;
+        };
+        let target = match key.trim() {
+            "blockBlacklistStrings" => &mut config.blocks,
+            "itemBlackListStrings" => &mut config.items,
+            _ => continue,
+        };
+        target.clear();
+        for entry in quoted_entries(value) {
+            if let Some(entry) = blacklist_entry(&entry)
+                && !target.contains(&entry)
+            {
+                target.push(entry);
+            }
+        }
+    }
+    config
+}
+
+/// The `[blacklist]` section as the registered config writes it when the
+/// file is missing (upstream's defaults, upstream's empty item entry).
+#[must_use]
+pub fn format_blacklist_config(config: &BlacklistConfig) -> String {
+    fn list(entries: &[String]) -> String {
+        let quoted: Vec<String> = entries.iter().map(|e| format!("\"{e}\"")).collect();
+        quoted.join(", ")
+    }
+    let items = if config.items.is_empty() {
+        "\"\"".to_owned()
+    } else {
+        list(&config.items)
+    };
+    format!(
+        "# Flux Networks (Horizon) — server settings.\n\
+         [blacklist]\n\
+         # A blacklist for blocks which flux devices shouldn't connect to, use format 'modid:registry_name'\n\
+         blockBlacklistStrings = [{}]\n\
+         # A blacklist for items which wireless charging shouldn't charge to, use format 'modid:registry_name'\n\
+         itemBlackListStrings = [{}]\n",
+        list(&config.blocks),
+        items
+    )
+}
+
+/// Whether flux devices must refuse `block` as an outside energy
+/// block (`EnergyUtils.getConnector(BlockEntity, Direction)` returning
+/// null for a `BLOCK_BLACKLIST` member).
+pub fn block_blacklisted(config: &BlacklistConfig, block: &str) -> bool {
+    config.blocks.iter().any(|entry| entry == block)
+}
+
+/// Whether wireless charging must refuse `item`
+/// (`EnergyUtils.getConnector(ItemStack)` returning null for an
+/// `ITEM_BLACKLIST` member).
+pub fn item_blacklisted(config: &BlacklistConfig, item: &str) -> bool {
+    config.items.iter().any(|entry| entry == item)
+}
+
 /// `EnergyType.FE.getStorage`'s comparator strength, as the readout prints it.
 pub fn comparator_strength(energy: i32, capacity: i32) -> i32 {
     if capacity <= 0 {
@@ -1970,5 +2100,104 @@ mod tests {
             "no configuration on the input, nothing to carry over"
         );
         assert!(!wipe_preserves_energy(false, false));
+    }
+
+    // ---- slice 9: the block/item blacklist (`FluxConfig` `[blacklist]`) --------------------
+
+    /// Upstream's defaults (`FluxConfig.java:225,230`): the block list holds
+    /// the one phantom-energyface entry, the item list's only entry is the
+    /// empty string its skip rule drops.
+    #[test]
+    fn the_blacklist_defaults_match_fluxconfig() {
+        let config = parse_blacklist_config("");
+        assert_eq!(
+            config.blocks,
+            vec!["actuallyadditions:block_phantom_energyface".to_owned()]
+        );
+        assert!(config.items.is_empty());
+        assert!(block_blacklisted(
+            &config,
+            "actuallyadditions:block_phantom_energyface"
+        ));
+        assert!(!block_blacklisted(&config, "minecraft:stone"));
+        assert!(!item_blacklisted(&config, "minecraft:stone"));
+    }
+
+    /// A config file's lists replace the defaults whole (NeoForge writes the
+    /// defaults only when the file is missing; a present key wins).
+    #[test]
+    fn a_blacklist_config_replaces_the_defaults() {
+        let text = "[blacklist]\n\
+            blockBlacklistStrings = [\"minecraft:stone\", \"fluxnetworks:basic_flux_storage\"]\n\
+            itemBlackListStrings = [\"\"]\n";
+        let config = parse_blacklist_config(text);
+        assert_eq!(
+            config.blocks,
+            vec![
+                "minecraft:stone".to_owned(),
+                "fluxnetworks:basic_flux_storage".to_owned(),
+            ]
+        );
+        assert!(config.items.is_empty(), "the empty entry is skipped");
+        assert!(block_blacklisted(&config, "minecraft:stone"));
+        assert!(block_blacklisted(
+            &config,
+            "fluxnetworks:basic_flux_storage"
+        ));
+        assert!(
+            !block_blacklisted(&config, "actuallyadditions:block_phantom_energyface"),
+            "the default entry is gone when the key is present"
+        );
+        assert!(!block_blacklisted(
+            &config,
+            "fluxnetworks:herculean_flux_storage"
+        ));
+    }
+
+    /// An explicitly empty list is a deliberate empty blacklist, not the
+    /// default coming back.
+    #[test]
+    fn an_empty_blacklist_list_is_empty_not_default() {
+        let config = parse_blacklist_config("blockBlacklistStrings = []\n");
+        assert!(config.blocks.is_empty());
+        assert!(!block_blacklisted(
+            &config,
+            "actuallyadditions:block_phantom_energyface"
+        ));
+    }
+
+    /// `EnergyUtils.reloadBlacklist`'s skip rule: empty, spaceless-namespace
+    /// and malformed entries never enter the set, and a repeated entry is
+    /// one (a set upstream, a dedup-preserving list here).
+    #[test]
+    fn malformed_blacklist_entries_are_skipped_and_deduped() {
+        let text = "blockBlacklistStrings = [\"\", \"nocolon\", \"NS:Path\", \
+            \":stone\", \"minecraft:\", \"minecraft:stone\", \"minecraft:stone\", \
+            \"minecraft:iron_block\"]\n\
+            itemBlackListStrings = [\"fluxnetworks:basic_flux_storage\"]\n";
+        let config = parse_blacklist_config(text);
+        assert_eq!(
+            config.blocks,
+            vec![
+                "minecraft:stone".to_owned(),
+                "minecraft:iron_block".to_owned(),
+            ]
+        );
+        assert!(item_blacklisted(&config, "fluxnetworks:basic_flux_storage"));
+        assert!(!item_blacklisted(
+            &config,
+            "fluxnetworks:herculean_flux_storage"
+        ));
+    }
+
+    /// The default text the registered config writes when the file is
+    /// missing parses back to the defaults.
+    #[test]
+    fn the_default_blacklist_config_round_trips() {
+        let config = BlacklistConfig::default();
+        assert_eq!(
+            parse_blacklist_config(&format_blacklist_config(&config)),
+            config
+        );
     }
 }

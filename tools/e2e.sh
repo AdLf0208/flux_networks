@@ -82,6 +82,22 @@ export XDG_CONFIG_HOME=$SCRATCH/config
 export HORIZON_NO_AUDIO=1
 mkdir -p "$(dirname "$SOCK")" "$XDG_CONFIG_HOME"
 rm -f "$SOCK"
+# Slice 9: the registered SERVER config, seeded before the first launch
+# (config_loading reads it; the file is the config root, crashutilities'
+# route at this pin). minecraft:stone is the brief's named entry and
+# fluxnetworks:basic_flux_storage is the fail-capable energy neighbour:
+# stone itself offers no FE here, so a plug beside stone alone would gain
+# 0 with no gate at all. Earlier phases keep flowing because every outside
+# block they drain or fill is a herculean storage (unlisted), and no basic
+# storage block is ever a plug/point neighbour before the BL phases. The
+# item list keeps upstream's default ([""] = none), so wireless legs are
+# unaffected.
+cat > "$XDG_CONFIG_HOME/fluxnetworks-server.toml" <<'CFG'
+[blacklist]
+blockBlacklistStrings = ["minecraft:stone", "fluxnetworks:basic_flux_storage"]
+itemBlackListStrings = [""]
+CFG
+echo "  seeded blacklist config: $(cat "$XDG_CONFIG_HOME/fluxnetworks-server.toml" | tr '\n' ' ')"
 
 ctrl() { "$CTL" --socket "$SOCK" "$@"; }
 say() { ctrl chat "/$1" >/dev/null; }
@@ -1239,4 +1255,81 @@ wp_fresh_file=$(wp_store_path)
 [ ! -e "$wp_fresh_file" ] || fail "the fresh world has a store file that a never-configured profile never wrote: $(cat "$wp_fresh_file")"
 echo "WIRELESSPERSIST: joined ENABLE|MAIN_HAND with the store holding exactly this player's 77/3 line, relaunching the same world charged a fresh held stack to full again with no wireless command issued and sourceJ's loss exact, and a fresh world's never-configured profile gained exactly 0 with no store file written"
 
-echo "PASS: redstone between bedrock or a flux block and obsidian becomes flux dust on a left-click (a stone base is refused, an empty press does nothing, 576 redstone gives 512 dust and leaves a stack), all seven carried shaped recipes craft with their declared id and count and consume their ingredients (two wrong patterns stay empty), the two storage upgrades and six config wipes craft with their declared ids and counts and consume their ingredients (four wrong patterns stay empty), an unlinked network moved nothing; joined, the plug drained the source at 120,000 FE/t, the network carried it two blocks to the point, the point filled the receiver, FE was conserved, a point on another network carried nothing, a full receiver refused more, breaking a device keeps its energy/settings (loaded 1234567 FE on network 4242 restored exactly, empty plain, wipe kept energy, upgrade summed six carried basics, and a joined controller kept network 4242 config-only through break and place), a player holding a chargeable stack beside a joined controller gained whole item inserts exactly as the source lost them while a foreign-network controller beside them gained nothing, and wireless slot classes charged the non-selected hotbar, armor and off-hand stacks exactly while the selected stack gained nothing under HOT_BAR only, and the wireless setting persisted per world (store line parsed exact, relaunch charged again with no wireless command re-issued, a never-configured fresh-world profile gained exactly 0)"
+# ---- slice 9: the block blacklist (`FluxConfig` `[blacklist]`) --------------------------------
+# Seeded config (above): blockBlacklistStrings = [minecraft:stone,
+# fluxnetworks:basic_flux_storage]. Upstream's gate is EnergyUtils.getConnector:
+# a blacklisted block is no outside energy block for a plug (receive) or a
+# point (send). BL1 puts a plug beside a full basic storage on another network
+# (and beside a literal stone block) with a point wanting into an unlisted
+# receiver: with the gate the plug gains exactly 0 and nothing moves; without
+# it the plug pulls the basic's 20,000 FE/t and the receiver fills. BL2 is the
+# control beside an unlisted herculean source: both sides move at exactly
+# 120,000 FE/t over their own measured windows, and stopping the plug freezes
+# the rig with FE conserved.
+echo "== BL1: a plug beside a blacklisted basic storage (and stone) gains exactly 0 =="
+ctrl tp 15.5 100 16.5 >/dev/null
+ctrl wait 10 >/dev/null
+place 14 100 16 fluxnetworks:basic_flux_storage
+place 15 100 16 fluxnetworks:flux_plug
+place 15 100 17 minecraft:stone
+place 17 100 16 fluxnetworks:flux_point
+place 18 100 16 fluxnetworks:herculean_flux_storage
+join_network 14 100 16 30
+join_network 15 100 16 31
+join_network 17 100 16 31
+join_network 18 100 16 32
+load_energy 14 100 16 2000000
+ctrl wait 80 >/dev/null
+bl1_src=$(info 14 100 16); echo "  source1: $bl1_src"
+bl1_plug=$(info 15 100 16); echo "  plug1: $bl1_plug"
+bl1_rcv=$(info 18 100 16); echo "  receiver1: $bl1_rcv"
+echo "  BLACKLISTED: source1 $(energy_of "$bl1_src") FE; plug1 $(energy_of "$bl1_plug") FE; receiver1 $(energy_of "$bl1_rcv") FE"
+[ "$(energy_of "$bl1_src")" = 2000000 ] || fail "the blacklisted basic source moved: $bl1_src"
+[ "$(energy_of "$bl1_plug")" = 0 ] || fail "the plug beside the blacklisted basic gained $(energy_of "$bl1_plug") FE: $bl1_plug"
+[ "$(energy_of "$bl1_rcv")" = 0 ] || fail "the receiver filled past the blacklisted plug: $bl1_rcv"
+if [ "$SELFTEST" = 1 ]; then
+    echo "  SELFTEST: expecting the blacklisted plug to have gained FE (this must fail)"
+    [ "$(energy_of "$bl1_plug")" != 0 ] || fail "SELFTEST inverted-blacklist: the plug beside the blacklisted basic gained exactly 0 FE, as it should"
+fi
+
+echo "== BL2: the control plug beside an unlisted herculean drains at exactly 120000 FE/t =="
+ctrl tp 15.5 100 20.5 >/dev/null
+ctrl wait 10 >/dev/null
+place 14 100 20 fluxnetworks:herculean_flux_storage
+place 15 100 20 fluxnetworks:flux_plug
+place 17 100 20 fluxnetworks:flux_point
+place 18 100 20 fluxnetworks:herculean_flux_storage
+join_network 14 100 20 33
+join_network 15 100 20 34
+join_network 17 100 20 34
+join_network 18 100 20 35
+load_energy 14 100 20 16000000
+ctrl wait 60 >/dev/null
+bl2_src_b=$(info 14 100 20); bl2_rcv_b=$(info 18 100 20)
+ctrl wait 12 >/dev/null
+bl2_src_a=$(info 14 100 20); bl2_rcv_a=$(info 18 100 20)
+bl2_src_loss=$(( $(energy_of "$bl2_src_b") - $(energy_of "$bl2_src_a") ))
+bl2_src_dt=$(( $(time_of "$bl2_src_a") - $(time_of "$bl2_src_b") ))
+bl2_rcv_gain=$(( $(energy_of "$bl2_rcv_a") - $(energy_of "$bl2_rcv_b") ))
+bl2_rcv_dt=$(( $(time_of "$bl2_rcv_a") - $(time_of "$bl2_rcv_b") ))
+echo "  CONTROL: source lost $bl2_src_loss FE in $bl2_src_dt ticks; receiver gained $bl2_rcv_gain FE in $bl2_rcv_dt ticks"
+echo "    source before: $bl2_src_b"
+echo "    source after:  $bl2_src_a"
+echo "    receiver after: $bl2_rcv_a"
+[ "$bl2_src_dt" -gt 0 ] || fail "the source window has no ticks: $bl2_src_b -> $bl2_src_a"
+[ "$bl2_rcv_dt" -gt 0 ] || fail "the receiver window has no ticks: $bl2_rcv_b -> $bl2_rcv_a"
+[ "$bl2_src_loss" -eq $((120000 * bl2_src_dt)) ] \
+    || fail "the control source lost $bl2_src_loss FE in $bl2_src_dt ticks, not exactly 120000 FE/t"
+[ "$bl2_rcv_gain" -eq $((120000 * bl2_rcv_dt)) ] \
+    || fail "the control receiver gained $bl2_rcv_gain FE in $bl2_rcv_dt ticks, not exactly 120000 FE/t"
+say "fluxnetworks network -1 15 100 20"
+ctrl wait 10 >/dev/null
+expect_info 15 100 20 "network none"
+ctrl wait 20 >/dev/null
+bl2_src_f=$(info 14 100 20); bl2_plug_f=$(info 15 100 20); bl2_point_f=$(info 17 100 20); bl2_rcv_f=$(info 18 100 20)
+bl2_total=$(( $(energy_of "$bl2_src_f") + $(energy_of "$bl2_plug_f") + $(energy_of "$bl2_point_f") + $(energy_of "$bl2_rcv_f") ))
+echo "  settled: source $(energy_of "$bl2_src_f") + plug $(energy_of "$bl2_plug_f") + point $(energy_of "$bl2_point_f") + receiver $(energy_of "$bl2_rcv_f") = $bl2_total FE"
+[ "$bl2_total" = 16000000 ] || fail "the control rig conserved $bl2_total FE, expected 16000000"
+echo "BLACKLIST: with minecraft:stone and fluxnetworks:basic_flux_storage on the block blacklist, the plug beside the full basic gained exactly 0 FE (source unmoved at 2000000, receiver 0) while the control plug beside an unlisted herculean drained its source and filled its receiver at exactly 120000 FE/t over both measured windows, FE conserved at 16000000"
+
+echo "PASS: redstone between bedrock or a flux block and obsidian becomes flux dust on a left-click (a stone base is refused, an empty press does nothing, 576 redstone gives 512 dust and leaves a stack), all seven carried shaped recipes craft with their declared id and count and consume their ingredients (two wrong patterns stay empty), the two storage upgrades and six config wipes craft with their declared ids and counts and consume their ingredients (four wrong patterns stay empty), an unlinked network moved nothing; joined, the plug drained the source at 120,000 FE/t, the network carried it two blocks to the point, the point filled the receiver, FE was conserved, a point on another network carried nothing, a full receiver refused more, breaking a device keeps its energy/settings (loaded 1234567 FE on network 4242 restored exactly, empty plain, wipe kept energy, upgrade summed six carried basics, and a joined controller kept network 4242 config-only through break and place), a player holding a chargeable stack beside a joined controller gained whole item inserts exactly as the source lost them while a foreign-network controller beside them gained nothing, and wireless slot classes charged the non-selected hotbar, armor and off-hand stacks exactly while the selected stack gained nothing under HOT_BAR only, and the wireless setting persisted per world (store line parsed exact, relaunch charged again with no wireless command re-issued, a never-configured fresh-world profile gained exactly 0), and the block blacklist refused a listed basic storage beside a plug (plug gained exactly 0, source unmoved) while the unlisted control beside it drained and filled at exactly 120,000 FE/t with FE conserved"

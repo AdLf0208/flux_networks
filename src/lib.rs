@@ -30,25 +30,28 @@ use mod_api::{
     self, BlockDropsEvent, BlockEntityEvent, BlockEntityPart, BlockEntityTickEvent,
     BlockEntityTickReply, BlockEntityTicksEvent, BlockKey, BlockPart, BlockState, BlockUpdateFlags,
     Command, CommandArgumentValue, CommandInvocation, ComponentId, ComponentTypesEvent, Compound,
-    ConfigPath, CraftingGrid, CraftingRecipeCodec, CraftingRecipeKind, Direction, ENERGY,
-    EnergyHandler, Flow, GameMode, Hand, Hooks, Host, HostBlockStates, HostSide, HostTransaction,
-    ITEM_ENERGY, Identifier, ItemComponentHandler, ItemKey, ItemPlace, ItemStack,
-    LeftClickBlockEvent, LevelHost, LevelRef, LevelSide, LevelTickPostEvent, ModEnergyBuffer,
-    ParticleKey, ParticleOptions, PlayerTickPostEvent, RandomSource, RegisterCommandsEvent,
-    Registrar, RegistrationContext, RunModCommandEvent, ServerHost, ServerStartedEvent,
-    ServerStoppingEvent, SoundSource, Tag, TagsUpdatedEvent, Text, Transaction,
-    WorldLifecycleEvent, WorldPhase, move_energy,
+    Config, ConfigKind, ConfigLoadingEvent, ConfigPath, ConfigReloadingEvent, CraftingGrid,
+    CraftingRecipeCodec, CraftingRecipeKind, Direction, ENERGY, EnergyHandler, Flow, GameMode,
+    Hand, Hooks, Host, HostBlockStates, HostSide, HostTransaction, ITEM_ENERGY, Identifier,
+    ItemComponentHandler, ItemKey, ItemPlace, ItemStack, LeftClickBlockEvent, LevelHost, LevelRef,
+    LevelSide, LevelTickPostEvent, ModEnergyBuffer, ParticleKey, ParticleOptions,
+    PlayerTickPostEvent, RandomSource, RegisterCommandsEvent, RegisterConfigsEvent, Registrar,
+    RegistrationContext, RunModCommandEvent, ServerHost, ServerStartedEvent, ServerStoppingEvent,
+    SoundSource, Tag, TagsUpdatedEvent, Text, Transaction, WorldLifecycleEvent, WorldPhase,
+    move_energy,
 };
 
 use crate::runtime::{
-    BASIC_CAPACITY, BASIC_TRANSFER, ConfigWipe, ControllerConfig, DEFAULT_LIMIT, Device,
-    DeviceCarry, DeviceKind, GARGANTUAN_CAPACITY, GARGANTUAN_TRANSFER, GapAfter,
+    BASIC_CAPACITY, BASIC_TRANSFER, BlacklistConfig, ConfigWipe, ControllerConfig, DEFAULT_LIMIT,
+    Device, DeviceCarry, DeviceKind, GARGANTUAN_CAPACITY, GARGANTUAN_TRANSFER, GapAfter,
     HERCULEAN_CAPACITY, HERCULEAN_TRANSFER, INVALID_NETWORK, PRI_GAIN_MAX, PatternCell,
-    StorageUpgrade, WirelessPhase, WirelessSetting, WirelessSlot, carried_controller,
-    carried_device, charge_room, clamp_priority, clamp_stored_energy, comparator_strength,
-    created_dust, creation_particles, format_wireless_store, gap_after, parse_wireless_store,
-    plan_cycle, plug_pull, point_push, pull_cap, storage_config_source, storage_item_buffer,
-    summed_energy, wipe_preserves_energy, wireless_demand, wireless_phase, wireless_player_slots,
+    StorageUpgrade, WirelessPhase, WirelessSetting, WirelessSlot, block_blacklisted,
+    carried_controller, carried_device, charge_room, clamp_priority, clamp_stored_energy,
+    comparator_strength, created_dust, creation_particles, format_blacklist_config,
+    format_wireless_store, gap_after, item_blacklisted, parse_blacklist_config,
+    parse_wireless_store, plan_cycle, plug_pull, point_push, pull_cap, storage_config_source,
+    storage_item_buffer, summed_energy, wipe_preserves_energy, wireless_demand, wireless_phase,
+    wireless_player_slots,
 };
 
 /// The five devices (`RegistryBlocks` in the jar): a plug, a point and the three storages.
@@ -1265,6 +1268,73 @@ fn save_wireless_store(host: &dyn ServerHost) {
     );
 }
 
+// ---- slice 9: the `[blacklist]` config (`FluxConfig` → `EnergyUtils.reloadBlacklist`) -------
+//
+// Upstream registers a NeoForge SERVER config (`fluxnetworks-server.toml`:
+// the world's `serverconfig/` copy when present, else `config/`), written
+// with its defaults when missing and re-read on disk change. At this pin
+// that is `register_configs` (Server kind) + `config_loading` /
+// `config_reloading` — the crashutilities route. The parsed lists gate the
+// neighbour scans exactly where upstream's `EnergyUtils.getConnector`
+// returns null: block ids beside a plug or point, item ids a controller
+// would charge wirelessly.
+
+/// This mod's id as the config events name it (`ConfigFile.mod_id`).
+const MOD_ID: &str = "fluxnetworks";
+/// The most blacklist entries kept (upstream's set is unbounded; a config
+/// naming more is a typo farm — the first entries are the ones that load).
+const BLACKLIST_CAP: usize = 1024;
+
+static BLACKLIST: Mutex<BlacklistConfig> = Mutex::new(BlacklistConfig {
+    blocks: Vec::new(),
+    items: Vec::new(),
+});
+
+fn blacklist_snapshot() -> BlacklistConfig {
+    BLACKLIST
+        .lock()
+        .expect("the blacklist lock is held for one snapshot")
+        .clone()
+}
+
+/// Replace the live blacklist with a loaded config's lists, bounded.
+fn replace_blacklist(mut config: BlacklistConfig) {
+    config.blocks.truncate(BLACKLIST_CAP);
+    config.items.truncate(BLACKLIST_CAP);
+    *BLACKLIST
+        .lock()
+        .expect("the blacklist lock is held for one replace") = config;
+}
+
+/// Parse one registered config's text and make it live (upstream's
+/// `reloadBlacklist` on every config load and reload).
+fn apply_blacklist_text(text: &str) {
+    replace_blacklist(parse_blacklist_config(text));
+}
+
+/// Whether the block at `pos` is on the block blacklist: upstream's
+/// `getConnector` refusal, read from the block id at the neighbour.
+fn block_is_blacklisted(
+    config: &BlacklistConfig,
+    host: &dyn ServerHost,
+    level: LevelRef,
+    pos: [i32; 3],
+) -> bool {
+    block_at(host, level, pos).is_some_and(|block| block_blacklisted(config, &block))
+}
+
+/// Whether the stack at `place` is on the item blacklist (the controller's
+/// wireless gate). A place with no readable stack blacklists nothing.
+fn item_is_blacklisted(
+    config: &BlacklistConfig,
+    host: &mut dyn ServerHost,
+    place: &ItemPlace,
+) -> bool {
+    place
+        .stack(host)
+        .is_some_and(|stack| item_blacklisted(config, &stack.item().id(&*host)))
+}
+
 /// A controller's last sampled wireless demand (`mDesired`), held between
 /// samples as upstream holds it, keyed by level and position.
 static CONTROLLER_DESIRED: Mutex<BoundedLimiter<(LevelRef, [i32; 3])>> =
@@ -1404,6 +1474,33 @@ impl Hooks for Mod {
             if !event.types.iter().any(|known| known == id) {
                 event.types.push(id.to_owned());
             }
+        }
+    }
+
+    /// Slice 9: register the `[blacklist]` config as upstream's SERVER
+    /// config (`config/fluxnetworks-server.toml`, or the world's
+    /// `serverconfig/` copy), written with the upstream defaults when the
+    /// file is missing.
+    fn register_configs(&self, _host: HostSide, event: &mut RegisterConfigsEvent<'_>) {
+        let default = format_blacklist_config(&BlacklistConfig::default());
+        event
+            .configs
+            .push(Config::new(MOD_ID, ConfigKind::Server, &default));
+    }
+
+    /// The registered config was read: ours is the only one this mod parses
+    /// (every mod hears every config, so the id is checked).
+    fn config_loading(&self, _host: HostSide, event: &mut ConfigLoadingEvent<'_>) {
+        if event.config.mod_id == MOD_ID {
+            apply_blacklist_text(&event.config.text);
+        }
+    }
+
+    /// The config file changed on disk: re-read it (upstream's
+    /// `ModConfigEvent.Reloading` → `FluxConfig.reload` → `reloadBlacklist`).
+    fn config_reloading(&self, _host: HostSide, event: &mut ConfigReloadingEvent<'_>) {
+        if event.config.mod_id == MOD_ID {
+            apply_blacklist_text(&event.config.text);
         }
     }
 
@@ -1898,6 +1995,9 @@ fn run_network(
     // 1. Every plug pulls from the outside blocks beside it, up to its limit and what the network
     //    asked for last cycle (upstream's `mBufferLimiter`).
     let limiter = limiter_of(level, network);
+    // Slice 9: the loaded `[blacklist]` (upstream's `EnergyUtils` sets): a
+    // blacklisted neighbour is no outside block for plug or point.
+    let blacklist = blacklist_snapshot();
     for &index in &indices {
         if members[index].1.kind != DeviceKind::Plug {
             continue;
@@ -1908,6 +2008,9 @@ fn run_network(
         for side in Direction::ALL {
             let neighbour = offset(pos, side);
             if is_same_network(host, level, neighbour, network) {
+                continue;
+            }
+            if block_is_blacklisted(&blacklist, &*host, level, neighbour) {
                 continue;
             }
             let Some(offer) = energy_of(host, level, neighbour, side.opposite()) else {
@@ -1939,6 +2042,9 @@ fn run_network(
         for side in Direction::ALL {
             let neighbour = offset(pos, side);
             if is_same_network(host, level, neighbour, network) {
+                continue;
+            }
+            if block_is_blacklisted(&blacklist, &*host, level, neighbour) {
                 continue;
             }
             let Some(room) = room_of(host, level, neighbour, side.opposite()) else {
@@ -1998,6 +2104,9 @@ fn run_network(
         for side in Direction::ALL {
             let neighbour = offset(pos, side);
             if is_same_network(host, level, neighbour, network) {
+                continue;
+            }
+            if block_is_blacklisted(&blacklist, &*host, level, neighbour) {
                 continue;
             }
             let Some(room) = room_of(host, level, neighbour, side.opposite()) else {
@@ -2178,6 +2287,7 @@ fn wireless_place(player: u128, slot: WirelessSlot, selected: i32) -> ItemPlace 
 /// Hand reads stay for the hands (proved at the level pass in slice 6);
 /// hotbar and armor have no hand place and read by `PlayerSlot`.
 fn wireless_sample(host: &mut dyn ServerHost, network: i32, limit: i32) -> i32 {
+    let blacklist = blacklist_snapshot();
     let mut rooms: Vec<i32> = Vec::new();
     for player in host.players().server_players() {
         let setting = wireless_setting(player.uuid());
@@ -2199,6 +2309,9 @@ fn wireless_sample(host: &mut dyn ServerHost, network: i32, limit: i32) -> i32 {
                     }
                 }
             };
+            if item_is_blacklisted(&blacklist, host, &place) {
+                continue;
+            }
             if let Some(capability) = place.capability(host, &ITEM_ENERGY) {
                 let room = capability
                     .capacity(host)
@@ -2245,6 +2358,7 @@ fn move_to_item(
 /// item-energy capability. Spectators draw nothing, as upstream's living
 /// member list does (slice 6 deviation: no separate alive read).
 fn wireless_send(host: &mut dyn ServerHost, player: mod_api::PlayerRef) {
+    let blacklist = blacklist_snapshot();
     let setting = wireless_setting(player.uuid());
     if setting.network == INVALID_NETWORK || setting.mode == 0 {
         return;
@@ -2289,6 +2403,9 @@ fn wireless_send(host: &mut dyn ServerHost, player: mod_api::PlayerRef) {
                 break;
             }
             let place = wireless_place(player.uuid(), slot, selected);
+            if item_is_blacklisted(&blacklist, host, &place) {
+                continue;
+            }
             budget -= move_to_item(host, level, pos, &place, budget);
         }
     }
@@ -2575,6 +2692,28 @@ mod tests {
             "the oldest (smallest-UUID) entries drop first"
         );
         replace_wireless_settings(saved);
+    }
+
+    /// Slice 9: the table `config_loading` applies is the table the
+    /// neighbour scans read — replace/snapshot through the runtime config
+    /// text, restored afterwards so a parallel reader sees no change.
+    #[test]
+    fn blacklist_round_trips_through_replace_and_snapshot() {
+        let saved = blacklist_snapshot();
+        apply_blacklist_text(
+            "blockBlacklistStrings = [\"minecraft:stone\", \"fluxnetworks:basic_flux_storage\"]\n\
+             itemBlackListStrings = [\"fluxnetworks:flux_dust\"]\n",
+        );
+        let live = blacklist_snapshot();
+        assert!(block_blacklisted(&live, "minecraft:stone"));
+        assert!(block_blacklisted(&live, "fluxnetworks:basic_flux_storage"));
+        assert!(item_blacklisted(&live, "fluxnetworks:flux_dust"));
+        assert_eq!(
+            parse_blacklist_config(&format_blacklist_config(&live)),
+            live,
+            "snapshot -> config text -> parse is the map replace loaded"
+        );
+        replace_blacklist(saved);
     }
 
     /// Slice 2: the site of "creating flux" is an obsidian click with a bedrock or flux-block

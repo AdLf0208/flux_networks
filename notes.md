@@ -2004,19 +2004,190 @@ Skills: superpowers/using-superpowers, writing-plans, test-driven-development, s
 Package: `fluxnetworks.hmod`, **170,646 B**, sha256
 `fc39f02c96a4ff91a1bcf4be28e58e0e88cdc3704e86b40a95814333c9c5da00`.
 
+## Slice 9 — the block/item blacklist (slice 1 gap 8 closed, 0.2.10)
+
+**Pin:** Horizon `11cd4438f756aa5ed1fb90802dfde0cf7a9e38be` + horizon-mixins
+`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`, `package_format` 6, `content_api` "0.2".
+**Version 0.2.10.** Class `content`, tier `machines`, licence MIT rank 0, unchanged.
+No publishing in this slice (0.2.9 was just published, PR #2080).
+
+### Gate first (jar semantics + pin surfaces, before any edit)
+
+Evidence: `ports/_shared/evidence/fluxnetworks/blacklist/gate.md` (and
+`slot-status-start.log`: no flux job, no orphan lease). Jar
+`FluxNetworks-1.21.1-8.0.0.jar`: `FluxConfig$Server.class` strings name
+section `blacklist`, keys `blockBlacklistStrings` (default
+`actuallyadditions:block_phantom_energyface`) and `itemBlackListStrings`
+(default `[""]`), and `EnergyUtils.reloadBlacklist` with its
+`BLOCK_BLACKLIST`/`ITEM_BLACKLIST` sets and loaded-counts log line.
+Upstream (`SonarSonic/Flux-Networks` 1.21 @ `ea8b6e0`, shallow clone read
+this slice, deleted after the gate): a NeoForge SERVER config
+(`FluxConfig.java:49-55`, `:220-231` keys, `:265-282` load into
+`EnergyUtils.reloadBlacklist`); the skip rule (null/empty skipped,
+malformed warned and skipped, unknown registry ids dropped,
+`EnergyUtils.java:64-91`); the block list gates
+`EnergyUtils.getConnector(BlockEntity, Direction)` (`:94-113`) whose only
+block call site is `FluxConnectorHandler.updateSideTransfer` (`:46`),
+shared by plug receive (`FluxPlugHandler.java:40-43`) and point send
+(`FluxPointHandler.java:31-42`) — and storages. The controller extends
+`TransferHandler` directly, so its only blacklist gate is the item list
+in wireless `chargeItems` (`FluxControllerHandler.java:180`).
+Pin surfaces at 11cd443, measured per part in the gate: the typed
+registered-config route (`register_configs` Server kind +
+`config_loading`/`config_reloading`; the world's `serverconfig/` copy
+wins over `config/`; the default text is written when the file is
+missing) — crashutilities' proven route at this pin, and solcarrot's
+`config_files()` route alongside it; neighbour block ids via the port's
+`block_at`, item ids via `place.stack(host)`. Nothing blocked; curios stay
+`blocked(no-curio-surface)`.
+
+### What changed
+
+| File | Change |
+|---|---|
+| `src/runtime.rs` | `BlacklistConfig` (upstream defaults), `parse_blacklist_config` (present key replaces the default whole, explicit `[]` is empty, malformed/empty entries skipped, duplicates deduped, unknown keys ignored), `format_blacklist_config` (the `[blacklist]` TOML the registered config writes by default), `block_blacklisted` / `item_blacklisted` — 5 tests |
+| `src/lib.rs` | `register_configs` (Server kind, `fluxnetworks-server.toml`), `config_loading`/`config_reloading` applying `reloadBlacklist` semantics to the live table, the neighbour gate in all three scans (plug pull, point desired, point push) and the item gate in wireless sample/send — 1 glue test |
+| `tools/e2e.sh` | seeded `fluxnetworks-server.toml` (stone + basic storage blocks, default item list) before launch; BL1/BL2 phases after WP3 |
+| `horizon-mod.toml`, `Cargo.toml` | 0.2.9 -> **0.2.10** (description names the blacklist config) |
+
+### TDD and ladder
+
+Runtime red first: the new rules failed to compile (17 errors, `red-test.log`,
+TEST_EXIT:101, forwarded), then green. Final bytes: **78 passed** (was 72),
+clippy `-D warnings` clean (forwarded, `final-test-clippy.log`). Fmt: the
+forwarded `cargo fmt --check` failed (`clippy-fmt.log`, FMT_EXIT:1), so
+`cargo fmt` ran as one direct local run (slices 5-8 precedent,
+`fmt-direct.log`), then the forwarded `--check` passed (FMT_EXIT:0,
+`fmt-recheck.log`); test+clippy re-ran forwarded on the formatted bytes.
+Package built twice byte-identical in one local lease and delivered to the
+port root: **175,655 B**, sha256
+`44e3120853753b0a1c7007ba668e22672f458ca119392ed1a5b5bf87a8ce012b`, 135
+entries, no packed `Cargo.lock`; `check` exit 0 and `fits` against the pin
+build exit 0 (`11cd443 made for`, `check-fits-forwarded.log`).
+`verify-sdk-package.py` 1/1 on the final notes (`verify.log`; its tests
+line reads the older `sdk-test.log`, the 78 count is
+`final-test-clippy.log`; runtime in package = tree,
+`fef35a1d5747effc23a90e3abe0efa5f2668fbc2ef5469b8c79aba8b5b62e05f` both).
+Carry `--check` shows only the 7 known loot DIFFs (`carry-check.log`).
+Routing per step: `BUILD_LOCAL` unset forwarded first for
+test/clippy/fmt-check/check/fits; the two package builds local because a
+forwarded build lands in the remote `target/` and does not pull the
+`.hmod` back (measured slice 4); `cargo fmt` itself direct local only
+after the forwarded FMT_EXIT:1 (above); launcher build and e2e legs local
+on the launcher export (`~/.cache/horizon-e2e`,
+native-11cd443-450d1039d2da); check/fits ran with
+`HORIZON_SDK_BASE` exported to the 11cd443 channel.
+
+### In-game proof (launcher-built game, native-11cd443-450d1039d2da)
+
+Evidence `ports/_shared/evidence/fluxnetworks/blacklist/`
+(copies in `ports/_shared/evidence/fluxnetworks-e2e/e2e-blacklist-*.log`):
+main leg **PASS + EXIT:0** on the first run, unmodded control
+**FAIL + EXIT:1** (`the redstone was not consumed (8 left)`),
+`SELFTEST=1` **FAIL + EXIT:1**. Verbatim BL lines:
+
+```
+  seeded blacklist config: [blacklist] blockBlacklistStrings = ["minecraft:stone", "fluxnetworks:basic_flux_storage"] itemBlackListStrings = [""]
+  BLACKLISTED: source1 2000000 FE; plug1 0 FE; receiver1 0 FE
+  CONTROL: source lost 2640000 FE in 22 ticks; receiver gained 2640000 FE in 22 ticks
+  settled: source 4120000 + plug 0 + point 0 + receiver 11880000 = 16000000 FE
+BLACKLIST: with minecraft:stone and fluxnetworks:basic_flux_storage on the block blacklist, the plug beside the full basic gained exactly 0 FE (source unmoved at 2000000, receiver 0) while the control plug beside an unlisted herculean drained its source and filled its receiver at exactly 120000 FE/t over both measured windows, FE conserved at 16000000
+```
+
+BL1's plug also stands beside a literal `minecraft:stone` block (stone is
+the brief's named entry and is in the seeded list); the fail-capable
+neighbour is the full basic storage beside it — without the gate the plug
+would pull its 20,000 FE/t and the receiver would fill (deviation 1).
+BL2's source loss and receiver gain are each exactly 120,000 FE/t over
+their own parsed `t=` windows (2,640,000 FE in 22 ticks both sides), and
+with the plug unlinked the rig reads static at 16,000,000 FE conserved.
+WP1-WP3, WC1/WC2, WS1-WS3, CB1-CB2, BK1-BK4, the recipetypes legs and the
+transfer legs are green in the same run. The SELFTEST leg flips at the
+slice-2 stone-base assertion (script order), as in slices 3-8; BL1 carries
+its own inverted-blacklist flip behind it.
+
+### Coverage (slice 1 gap 8, resolved)
+
+| Family | State | Where |
+|---|---|---|
+| block blacklist config (keys, defaults, replace/empty/malformed rules) | **unit-tested** | 5 runtime tests + glue round-trip (78 tests) |
+| plug beside a blacklisted block gains exactly 0 | **tested** | BL1: plug 0 FE, basic source unmoved at 2,000,000 FE, receiver 0 FE, all parsed `/fluxnetworks info` |
+| plug beside an unlisted block drains at the measured rate | **tested** | BL2: source -2,640,000 FE in 22 ticks and receiver +2,640,000 FE in 22 ticks (120,000 FE/t both sides), settled sum 16,000,000 FE |
+| point desired/push gate (same `getConnector` mechanism) | **same helper, not isolated in game** | the desired and push scans skip blacklisted neighbours through the same snapshot check as the plug pull; BL1's point pushes into an unlisted receiver, so a point-only regression would not show there |
+| item blacklist gates wireless charging | **unit-tested, not observed in game** | sample and send skip blacklisted item ids; the seeded config keeps upstream's default (empty) item list, so WC/WS/WP legs prove the default path is unaffected, and no leg lists an item |
+| default block list (phantom energyface) with no config file | **unit-tested default** | `BlacklistConfig::default` + format round-trip; the e2e seeds its own list from the first launch |
+| curios slots | `blocked(no-curio-surface)` | unchanged row |
+
+### Deviations
+
+1. **The seeded list carries `minecraft:stone` plus the basic storage.**
+   Stone is the brief's named entry, but a vanilla stone block answers no
+   energy capability at this pin, so a plug beside stone alone gains 0
+   with no gate at all — vacuous. The rig therefore also lists
+   `fluxnetworks:basic_flux_storage`, the full energy neighbour beside
+   the same plug: without the gate BL1 fails (the plug pulls and the
+   receiver fills). Stone proves a vanilla id parses and matches; the
+   basic proves the gate. Earlier phases are unaffected because every
+   outside block they drain or fill is a herculean storage (unlisted)
+   and no basic storage block is a plug/point neighbour before BL1.
+2. **Only the two blacklist keys are read.** The registered file carries
+   just the `[blacklist]` section; a hand-written file with upstream's
+   other `FluxConfig` sections parses (unknown keys ignored) but those
+   keys stay hard-coded as before (limits, `enableFluxRecipe` — the
+   recorded next slice).
+3. **Unknown well-formed ids are kept** (they simply never match a block
+   or item id), where upstream drops them at registry lookup; malformed
+   and empty entries are skipped exactly as upstream's rule, minus its
+   logger warning (the SDK has none).
+4. **Lists are capped at 1024 entries** (first wins), bounding a typo-farm
+   config; upstream's set is unbounded. No shipped or seeded list nears it.
+5. **The table starts empty until `config_loading`**, which fires where
+   the Server kind loads, before `server_about_to_start` — no tick reads
+   the table earlier. A file edited mid-run reloads through
+   `config_reloading`, as upstream's `ModConfigEvent.Reloading` reloads
+   `reloadBlacklist`; the e2e seeds from the start instead of depending
+   on the reload poll.
+6. **Config route**: the typed registered config (per-world
+   `serverconfig/` copy wins) rather than solcarrot's `config_files()`
+   plain file — it is the NeoForge SERVER-config shape upstream uses,
+   with the same read-at-load lifetime solcarrot documents.
+
+### Changelog for 0.2.10
+
+> The block blacklist lands: a registered server config
+> (config/fluxnetworks-server.toml, or the world serverconfig copy) lists
+> block ids flux devices refuse as outside neighbours and item ids
+> wireless charging refuses, with upstream defaults
+> (actuallyadditions:block_phantom_energyface for blocks, none for
+> items), read at load and reloaded on a file change. Proven in game: a
+> plug beside a listed full basic storage (and a listed stone block)
+> gains exactly 0 FE with its source unmoved at 2000000 FE, while the
+> control plug beside an unlisted herculean drains and fills at exactly
+> 120000 FE/t over both parsed windows with FE conserved at 16000000.
+> Package 175655 B, sha256
+> 44e3120853753b0a1c7007ba668e22672f458ca119392ed1a5b5bf87a8ce012b,
+> check and fits (pin) exit 0, verify-sdk-package 1/1, 78 tests.
+
+Skills: superpowers/using-superpowers, writing-plans, test-driven-development, systematic-debugging, verification-before-completion; BeautifulRust/rust-best-practices, rust-review
+
+Package: `fluxnetworks.hmod`, **175,655 B**, sha256
+`44e3120853753b0a1c7007ba668e22672f458ca119392ed1a5b5bf87a8ce012b`.
+
 ## Next slice
 
-Port the block blacklist (slice 1 gap 8): upstream refuses a
-configurable list of blocks (default
-`actuallyadditions:block_phantom_energyface`) as outside energy
-blocks, and this port has no config surface, so every FE block beside
-a plug or point is drained or filled. Gate first on a config-file
-surface at the pin (the solcarrot config precedent measured alongside
-its store; `world_data_files` itself is now proven in this port) and
-cite upstream's blacklist semantics from the jar (field, default,
-where the refusal applies). It fits the `machines` tier: no new hook
-class, just a refusal set in the existing neighbour scan. In-game
-assertion: with a vanilla block id (for example `minecraft:stone`)
-on the blacklist, a plug beside it gains exactly 0 while the control
-plug beside an unlisted block drains at the measured rate — parsed
-through `/fluxnetworks info` on both sides.
+Gate the creating-flux mechanic on `enableFluxRecipe` and prove the item
+blacklist in game, both on the registered Server config this slice lands
+(the `general`/`blacklist` sections of upstream's `FluxConfig`, whose
+other keys slice 9 deviation 2 records as still hard-coded). It fits the
+`machines` tier: no new hook class, just a config read in the existing
+creation hook and the existing wireless scans. Gate first on jar
+semantics (`FluxConfig.java` `general.enableFluxRecipe` default true;
+`EnergyUtils` item gate at `FluxControllerHandler.java:180`) and confirm
+the reload route (`config_reloading`, measured end-to-end this slice's
+seeded load) so the item leg can list `fluxnetworks:basic_flux_storage`
+mid-run. In-game assertions: with `enableFluxRecipe = false` in the
+seeded config, the bedrock press leaves the redstone in the gap and makes
+no dust (parsed inventory counts, stone/flux-block bases unchanged);
+with the basic item on `itemBlackListStrings`, a joined controller's
+held basic gains exactly 0 while the same rig with the item unlisted
+charges at the proved rate — both parsed, SELFTEST inverting each.
