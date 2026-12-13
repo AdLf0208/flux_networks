@@ -2331,17 +2331,209 @@ Skills: superpowers/using-superpowers, writing-plans, test-driven-development, s
 Package: `fluxnetworks.hmod`, **177,346 B**, sha256
 `f9bb5393288476548dff1230d978ec31b5120b5f4259a5e3c6eca7723137edc9`.
 
+## Slice 11 — the `[energy]` limits: `defaultLimit` live for fresh devices, declared buffers blocked (0.2.12)
+
+**Pin:** Horizon `11cd4438f756aa5ed1fb90802dfde0cf7a9e38be` + horizon-mixins
+`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`, `package_format` 6, `content_api` "0.2".
+**Version 0.2.12.** Class `content`, tier `machines`, licence MIT rank 0, unchanged.
+No publishing in this slice (0.2.11 was just published, PR #2080; the
+orchestrator appends any bump onto the retained PR).
+
+### Gate first (jar `[energy]` semantics + pin declaration timing, before any edit)
+
+Evidence: `ports/_shared/evidence/fluxnetworks/energyconfig/gate.md` (and
+`slot-status-start.log`: no flux job, no orphan lease). Jar
+`FluxNetworks-1.21.1-8.0.0.jar`: `FluxConfig$Server.class` strings name
+section `energy`, keys `defaultLimit` ("The default transfer limit of a
+Flux Plug, Point and Controller"), `basicCapacity`, `basicTransfer`,
+`herculeanCapacity`, `herculeanTransfer`, `gargantuanCapacity`,
+`gargantuanTransfer`. Upstream (`SonarSonic/Flux-Networks` 1.21 @
+`ea8b6e0`, shallow clone read this slice, deleted after the gate):
+`defineInRange(key, default, 0, Long.MAX_VALUE)` for all seven
+(`FluxConfig.java:233-262`: 800000 / 2000000 / 20000 / 16000000 / 120000 /
+128000000 / 720000), copied to the statics in `Server.load()` (`:275-281`).
+`defaultLimit` and each tier transfer are *construction-time* initial
+limits (`FluxConnectorHandler.java:22`, `FluxControllerHandler.java:37`,
+`FluxStorageHandler.java:101,113,125` — the handler's `mLimit`, then
+per-device persisted); tier capacity is read *live* on every call
+(`getMaxEnergyStorage()`, `FluxStorageHandler.java:105-131`). Pin per
+part at 11cd443: `Registrar::block_energy` declarations are consumed
+once into a frozen installed table (`registration_access.rs` install
+keeps the first table; `first_enabled` answers), while Server configs
+load at world open and reload mid-run through
+`config_loading`/`config_reloading` — so the readout/runtime derivation
+in `device_from` can follow the live config but the declared buffers
+cannot. Split verdicts in the gate: readout + runtime transfer caps
+live; `block_energy` declarations and the storage-item declarations
+`blocked(<symbol>)` (below). Nothing else blocked; curios stay
+`blocked(no-curio-surface)`.
+
+### What changed
+
+| File | Change |
+|---|---|
+| `src/runtime.rs` | `EnergyConfig` (the seven `[energy]` values, upstream defaults, `tier_sizes`/`transfer_for` derivations), parsed in `parse_server_config` (present key replaces, omitted keeps default, unreadable keeps default, values clamp to `0..=i32::MAX`), written by `format_server_config`'s `[energy]` section; `carried_controller_with` judges a controller's untouched limit against a live default — 5 tests |
+| `src/lib.rs` | `device_from_energy` / `controller_config_from_energy` derive capacity and the absent-`limit` default from the live snapshot (stored `limit` still wins); `device_from`/`controller_config_from` delegate with the snapshot; `block_drops` judges carries against the live defaults; the static starts at the upstream `[energy]` defaults — 1 glue test |
+| `tools/e2e.sh` | `limit_of`/`capacity_of` parsers; `rewrite_server_config` gains the `defaultLimit` argument (800000 default, so FR/IB rewrites are unchanged in effect); EC0/EC1/EC2 phases after IB2 |
+| `horizon-mod.toml`, `Cargo.toml` | 0.2.11 -> **0.2.12** (description names the `[energy]` limits) |
+
+### TDD and ladder
+
+Runtime+glue red first: the new rules failed to compile (20 errors,
+`red-test.log`, TEST_EXIT:101, forwarded), then green. Final bytes:
+**88 passed** (was 82), clippy `-D warnings` clean (forwarded,
+`final-test-clippy.log`; the first clippy attempt passed `--locked`,
+which the remote sync refuses for want of a lockfile — `clippy.log`
+keeps that failure, the rerun without it is clean). Fmt: the forwarded
+`cargo fmt --check` failed (`fmt-check-forwarded.log`, FMT_EXIT:1), so
+`cargo fmt` ran as one direct local run (slices 5-10 precedent,
+`fmt-direct.log`), then the forwarded `--check` passed (FMT_EXIT:0,
+`fmt-recheck.log`); test+clippy re-ran forwarded on the formatted bytes
+(`final-test-clippy.log`, TEST_CLIPPY_EXIT:0). Package built twice
+byte-identical in one local lease and delivered to the port root:
+**180,585 B**, sha256
+`8979f7126994f01e45de1e415eeb2bc83f9b1e53467131394b01a1e69fc5e47d`, 135
+entries, no packed `Cargo.lock` (`sdk-build2.log`; the first build
+comparison, `sdk-build.log`, compared a stale 0.2.11 root copy against
+itself and was rerun against the `target/` artifact). `check` exit 0
+(forwarded) and `fits` against the pin build exit 0 (`11cd443 made for`,
+`fits-pin.log`); fits against today's moved nightly (`f1bb66f does not
+fit: 2 items changed`, `Tags::name` removed / `Item` literal — both
+unrelated to this package, slice-7 precedent) is recorded in
+`check-fits-forwarded.log`. Carry `--check` shows only the 7 known loot
+DIFFs (`carry-check.log`). Routing per step: `BUILD_LOCAL` unset
+forwarded first for test/clippy/fmt-check/check/fits; the two package
+builds local because a forwarded build lands in the remote `target/`
+and does not pull the `.hmod` back (measured slice 4); `cargo fmt`
+itself direct local only after the forwarded FMT_EXIT:1 (above);
+launcher build and e2e legs local on the launcher export
+(`~/.cache/horizon-e2e`, native-11cd443-7657b13a49b4); check/fits ran
+with `HORIZON_SDK_BASE` exported to the 11cd443 channel.
+
+### In-game proof (launcher-built game, native-11cd443-7657b13a49b4)
+
+Evidence `ports/_shared/evidence/fluxnetworks/energyconfig/`
+(copies in `ports/_shared/evidence/fluxnetworks-e2e/e2e-energyconfig-*.log`):
+main leg **PASS + EXIT:0** on the first run, unmodded control
+**FAIL + EXIT:1** (`the redstone was not consumed (8 left)`),
+`SELFTEST=1` **FAIL + EXIT:1**. Verbatim EC lines:
+
+```
+  control plug: Flux Plug at 20,100,24: 0/800000 FE (comparator 0, network none, limit 800000 FE/t, priority 0, t=1842)
+  fresh seeded plug: Flux Plug at 20,100,22: 0/400000 FE (comparator 0, network none, limit 400000 FE/t, priority 0, t=2005)
+  seeded transfer: source -2800000 FE in 7 ticks; receiver +2400000 FE in 6 ticks
+ENERGYCONFIG: with defaultLimit=400000 reloaded mid-run, a fresh plug read limit 400000 FE/t and a 400000 FE buffer exact (parsed; the unseeded control fresh plug read 800000 exact before), and a gargantuan-to-gargantuan rig through that seeded plug and point carried exactly 400000 FE/t over both measured windows (source loss and receiver gain, parsed t= windows)
+```
+
+EC0's fresh plug, placed under the running config (no `[energy]` key
+anywhere yet), parses `limit 800000 FE/t` and an 800000 FE buffer
+exact. EC1 rewrites the one registered file mid-run with
+`defaultLimit = 400000` (the pin's one-second poll reloads it) and
+places a fresh plug *after* the reload: parsed `0/400000 FE (… limit
+400000 FE/t …)` exact — upstream's fresh-handler default, not the
+declared buffer (which stays 800000; deviation 3). EC2 joins that plug
+and a fresh point (network 66) between a full gargantuan source
+(128,000,000 FE set while unlinked) and an empty gargantuan receiver:
+the seeded 400000 limits are the bottleneck under the gargantuan
+tier's 720000, and both windows carry exactly 400000 FE/t
+(-2,800,000 in 7 ticks; +2,400,000 in 6 ticks, parsed). FR1/FR2, IB1/IB2,
+BL1/BL2, WP1-WP3, WC1/WC2, WS1-WS3, CB1-CB2, BK1-BK4, the recipetypes
+legs and the transfer legs (`source: -720000 FE in 6 ticks; receiver:
++720000 FE in 6 ticks`, held 16000000 FE) are green in the same run.
+The SELFTEST leg flips at the slice-2 stone-base assertion (script
+order), as in slices 3-10; EC1 and EC2 each carry their own flipped
+expectation behind it.
+
+### Coverage (the `[energy]` family, per part)
+
+| Family | State | Where |
+|---|---|---|
+| `defaultLimit` fresh plug/point readout (absent stored limit) | **tested** | EC0 control 800000 parsed before; EC1 seeded 400000 parsed after a mid-run reload, buffer capacity 400000 parsed |
+| `defaultLimit` runtime transfer cap (fresh plug + point) | **tested** | EC2: gargantuan-to-gargantuan at exactly 400000 FE/t on both parsed windows |
+| tier transfer/capacity derivations (fresh/absent-limit devices, live capacity) | **unit-tested** | `tier_sizes_follow_the_seeded_energy`, `a_fresh_device_takes_the_seeded_energy_defaults` (88 tests); the EC rig runs the gargantuan tier at its defaults unseeded (128,000,000 FE source set exact), so a *seeded tier* value is not observed in game |
+| controller starting limit follows `defaultLimit` | **unit-tested path** | `controller_config_from_energy` glue assertion; WC/WS/WP legs run at the 800000 default unchanged |
+| declared block buffers (`block_energy` capacity/max_insert/max_extract) | `blocked(DefaultCapabilitiesRegistrar::block_energy)` | register-time frozen declaration (gate); keeps upstream defaults — a seeded runtime limit below the declaration is honoured by the runtime caps, a seeded value above it tops out at the declaration on capability moves |
+| storage item buffers (`ITEM_ENERGY` registration), crafting payload clamp | `blocked(item-energy registration)` | the same frozen registration; held-stack inserts and the upgrade/wipe clamp keep tier defaults |
+| `[energy]` parse rules (replace/omitted/unreadable/clamp) | **unit-tested** | 3 runtime tests + format round-trips (88 tests) |
+| other `FluxConfig` keys (chunk loading, super-admin, OneProbe, …) | **not ported** | deviation 5 below; the next slice gates on `enableChunkLoading` |
+| curios slots | `blocked(no-curio-surface)` | unchanged row |
+
+### Deviations
+
+1. **The live table now reads three sections.** Slice 10's deviation 1
+   ("only `enableFluxRecipe` and the two blacklist lists are read") is
+   superseded in part: `[general]`, `[blacklist]` and `[energy]` are
+   read; the remaining keys (`enableChunkLoading`, `maximumPerPlayer`,
+   super-admin permission/level, the Common/Client OneProbe keys) stay
+   hard-coded or unported. Slice 9's deviation 2 is updated the same
+   way; its caps (1024-entry lists, unknown ids kept) carry unchanged.
+2. **Existing devices follow the live default; upstream captures at
+   construction.** This port stores no `limit`/`capacity` in a device's
+   NBT during its life (only the carry patches write `limit`), so a
+   device with no stored limit re-reads the live `[energy]` defaults
+   on every read, where upstream's handler keeps the limit it was
+   constructed with. The brief's assertion is the fresh device, which
+   is faithful either way (EC1 places after the reload); a pre-existing
+   plug's readout also becomes 400000 after EC1's reload in this port,
+   and would not upstream. Recording it, not hiding it — capturing at
+   placement would need the placement payload to write `limit` even
+   for `setblock`-placed devices, which this pin does not route
+   through `on_block_placed_by`.
+3. **Declared buffers stay register-time** (`blocked` rows above):
+   `block_energy` capacities/per-call limits and the storage-item
+   buffers keep the upstream defaults whatever the file seeds. The EC
+   proof seeds *below* the declaration (400000 < 800000), so the
+   runtime caps are the binding constraint there; a seed above the
+   declaration would be clamped by it on capability moves while the
+   readout claimed more. The controller readout's buffer denominator
+   stays the declared 800000 for the same reason (its `limit` field
+   follows the live default).
+4. **Range clamp to the port's `i32`** (upstream `0..Long.MAX_VALUE`):
+   a negative seed clamps to 0, an over-`i32` seed to `i32::MAX`, an
+   unreadable one keeps the upstream default (deviation 2 of slice 10,
+   extended from the boolean to the seven integers).
+5. **The static starts at the upstream `[energy]` defaults**, so no
+   tick before `config_loading` can read a wrong limit; slice 10's
+   deviation 3 (press-on with empty lists until the load) now covers
+   only the blacklist lists. Reload proof is behavioural as in
+   slice 10: EC0→EC1 flips the readout and EC2 measures the seeded
+   rate, after the harness waits out the one-second poll.
+
+### Changelog for 0.2.12
+
+> The [energy] limits now follow the server config: defaultLimit
+> (default 800000) and the three tier capacity/transfer defaults in
+> config/fluxnetworks-server.toml seed the readout limit, buffer
+> capacity and runtime transfer cap of devices with no stored limit,
+> read at load and reloaded on a file change. Proven in game: an
+> unseeded fresh plug reads limit 800000 FE/t exact, and after
+> defaultLimit=400000 is reloaded mid-run a fresh plug reads limit
+> 400000 FE/t and a 400000 FE buffer exact while a gargantuan rig
+> through it carries exactly 400000 FE/t. The register-time energy
+> buffer declarations stay at the upstream defaults (blocked at this
+> pin). Package 180585 B, sha256
+> 8979f7126994f01e45de1e415eeb2bc83f9b1e53467131394b01a1e69fc5e47d,
+> check and fits (pin) exit 0, verify-sdk-package 1/1, 88 tests.
+
+Skills: superpowers/using-superpowers, writing-plans, test-driven-development, systematic-debugging, verification-before-completion; BeautifulRust/rust-best-practices, rust-review, rust-port
+
+Package: `fluxnetworks.hmod`, **180,585 B**, sha256
+`8979f7126994f01e45de1e415eeb2bc83f9b1e53467131394b01a1e69fc5e47d`.
+
 ## Next slice
 
-Read the `[energy]` limits from the same registered config where the
-pin allows it (`FluxConfig.java:233-261`: `defaultLimit` 800000 and the
-three tier capacity/transfer pairs, today hard-coded constants), gate
-first on jar semantics and on whether the register-time `block_energy`
-declarations can follow a config that loads per world — parts that
-cannot (declared capacities) become `blocked(<symbol>)` rows, not
-fakes. It fits the `machines` tier: no new hook class, just the live
-config the last two slices landed. In-game assertion: seed
-`defaultLimit = 400000` (mid-run reload like FR/IB), place a fresh flux
-plug, and assert its parsed `/fluxnetworks info` readout `limit 400000
-FE/t` exact (the unseeded control reads 800000), with the transfer
-legs still green at the seeded rate; SELFTEST inverting the readout.
+Gate `enableChunkLoading` (`FluxConfig.java:214-217`, `[general]`,
+default `true`) — the last `[general]` key — against the pin's
+chunk-load surface at 11cd443 (`chunk_load`/`chunk_unload` hooks and
+any keep-loaded helper), *before* any edit: upstream lets a joined
+device hold its chunk loaded (`FluxConfig.enableChunkLoading`), and
+this port has no chunk-loading behaviour at all (slice 1 deviation 5).
+Parts the pin cannot express become `blocked(<symbol>)` rows, not
+fakes; the config read itself rides the slice-9/10/11 live table.
+It fits the `machines` tier: device lifecycle at the level tick, no
+new hook class beyond the chunk surface the gate names. In-game
+assertion: with the key seeded `true`, move the player out of render
+range of a joined plug's chunk and assert the chunk (and its device)
+stays loaded/working (a second rig on a device whose chunk loading is
+off unloads), parsed from `ctl` state/block reads; `false` reloaded
+mid-run releases it; SELFTEST inverting the loaded read.

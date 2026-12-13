@@ -268,6 +268,10 @@ energy_of() { sed -nE 's/.* at [-0-9]+,[-0-9]+,[-0-9]+: ([0-9]+)\/[0-9]+ FE.*/\1
 time_of() { sed -nE 's/.* t=([0-9]+)\).*/\1/p' <<<"$1"; }
 # ... the network the device reads, "none" when unlinked.
 network_of() { sed -nE 's/.*network ([A-Za-z0-9]+),.*/\1/p' <<<"$1"; }
+# ... the transfer limit the device reads, after "limit".
+limit_of() { sed -nE 's/.*limit ([0-9]+) FE\/t.*/\1/p' <<<"$1"; }
+# ... the buffer capacity the device reads, after the "/".
+capacity_of() { sed -nE 's/.*: [0-9]+\/([0-9]+) FE.*/\1/p' <<<"$1"; }
 
 echo "== launch (Overworld arena at y=100, package compiled into the game) =="
 control_leg
@@ -1346,15 +1350,17 @@ echo "BLACKLIST: with minecraft:stone and fluxnetworks:basic_flux_storage on the
 # the reload landed: a press that must stay inert, then work again; a
 # held basic that must gain exactly 0 listed, then charge unlisted at
 # the proved whole-insert rate with sourceJ's loss exact.
-rewrite_server_config() { # ENABLE ITEMENTRIES: whole-file rewrite + reload wait
+rewrite_server_config() { # ENABLE ITEMENTRIES [DEFAULTLIMIT]: whole-file rewrite + reload wait
     cat > "$XDG_CONFIG_HOME/fluxnetworks-server.toml" <<CFG
 [general]
 enableFluxRecipe = $1
 [blacklist]
 blockBlacklistStrings = ["minecraft:stone", "fluxnetworks:basic_flux_storage"]
 itemBlackListStrings = [$2]
+[energy]
+defaultLimit = ${3:-800000}
 CFG
-    echo "  rewrote server config (enableFluxRecipe=$1 itemBlackListStrings=[$2]): $(cat "$XDG_CONFIG_HOME/fluxnetworks-server.toml" | tr '\n' ' ')"
+    echo "  rewrote server config (enableFluxRecipe=$1 itemBlackListStrings=[$2] defaultLimit=${3:-800000}): $(cat "$XDG_CONFIG_HOME/fluxnetworks-server.toml" | tr '\n' ' ')"
     sleep 3
     ctrl wait 60 >/dev/null
 }
@@ -1471,4 +1477,70 @@ if [ "$SELFTEST" = 1 ]; then
 fi
 echo "ITEMBLACKLIST: with fluxnetworks:basic_flux_storage on itemBlackListStrings (reloaded mid-run), the joined controller's held basic gained exactly 0 FE (sourceJ/plugJ/controllerJ unmoved, wants 0, all parsed); removing it from the list (reloaded again) charged the same rig at the proved whole-20000-insert rate with sourceJ's loss exact"
 
-echo "PASS: redstone between bedrock or a flux block and obsidian becomes flux dust on a left-click (a stone base is refused, an empty press does nothing, 576 redstone gives 512 dust and leaves a stack), all seven carried shaped recipes craft with their declared id and count and consume their ingredients (two wrong patterns stay empty), the two storage upgrades and six config wipes craft with their declared ids and counts and consume their ingredients (four wrong patterns stay empty), an unlinked network moved nothing; joined, the plug drained the source at 120,000 FE/t, the network carried it two blocks to the point, the point filled the receiver, FE was conserved, a point on another network carried nothing, a full receiver refused more, breaking a device keeps its energy/settings (loaded 1234567 FE on network 4242 restored exactly, empty plain, wipe kept energy, upgrade summed six carried basics, and a joined controller kept network 4242 config-only through break and place), a player holding a chargeable stack beside a joined controller gained whole item inserts exactly as the source lost them while a foreign-network controller beside them gained nothing, and wireless slot classes charged the non-selected hotbar, armor and off-hand stacks exactly while the selected stack gained nothing under HOT_BAR only, and the wireless setting persisted per world (store line parsed exact, relaunch charged again with no wireless command re-issued, a never-configured fresh-world profile gained exactly 0), and the block blacklist refused a listed basic storage beside a plug (plug gained exactly 0, source unmoved) while the unlisted control beside it drained and filled at exactly 120,000 FE/t with FE conserved, and the mid-run-reloaded config gates held in game (enableFluxRecipe=false left all 8 redstone in the gap and made no dust while restoring true made the press yield exactly 8 again, and basic_flux_storage on itemBlackListStrings held a joined basic at exactly 0 FE while unlisting it charged the same rig at the proved rate with sourceJ's loss exact)"
+# ---- slice 11: the [energy] defaultLimit seeded mid-run ------------------------------
+# The config rewritten so far carries no [energy] key, so every device read
+# the upstream defaultLimit 800000. EC0 parses that control on a fresh plug
+# placed now; EC1 rewrites the one file with defaultLimit = 400000 and
+# places a fresh plug *after* the reload (upstream's handler takes the
+# current defaultLimit at construction): its parsed readout must say
+# limit 400000 FE/t and a 400000 FE buffer exact. The transfer leg then
+# runs gargantuan-to-gargantuan through that seeded plug and point, whose
+# 400000 limits are the bottleneck under the gargantuan tier's 720000:
+# both measured windows must carry exactly 400000 FE/t.
+echo "== EC0: the unseeded fresh plug reads limit 800000 FE/t (control) =="
+place 20 100 24 fluxnetworks:flux_plug
+ec0_line=$(info 20 100 24)
+echo "  control plug: $ec0_line"
+[ "$(limit_of "$ec0_line")" = 800000 ] || fail "the unseeded fresh plug does not read limit 800000 FE/t: $ec0_line"
+[ "$(capacity_of "$ec0_line")" = 800000 ] || fail "the unseeded fresh plug does not read an 800000 FE buffer: $ec0_line"
+
+echo "== EC1: defaultLimit=400000 reloaded mid-run — a fresh plug reads limit 400000 FE/t exact =="
+rewrite_server_config true '""' 400000
+place 19 100 22 fluxnetworks:gargantuan_flux_storage
+place 20 100 22 fluxnetworks:flux_plug
+place 22 100 22 fluxnetworks:flux_point
+place 23 100 22 fluxnetworks:gargantuan_flux_storage
+set_energy 19 100 22 128000000
+ec1_line=$(info 20 100 22)
+echo "  fresh seeded plug: $ec1_line"
+[ "$(limit_of "$ec1_line")" = 400000 ] || fail "a fresh plug after seeding defaultLimit=400000 does not read limit 400000 FE/t: $ec1_line"
+[ "$(capacity_of "$ec1_line")" = 400000 ] || fail "a fresh plug after seeding defaultLimit=400000 does not read a 400000 FE buffer: $ec1_line"
+if [ "$SELFTEST" = 1 ]; then
+    echo "  SELFTEST: expecting the seeded fresh plug to still read limit 800000 FE/t (this must fail)"
+    [ "$(limit_of "$ec1_line")" != 800000 ] || fail "SELFTEST inverted-energyconfig: the seeded fresh plug read limit 800000 FE/t, as it should"
+fi
+
+echo "== EC2: transfer through the seeded plug/point carries exactly 400000 FE/t on both windows =="
+join_network 19 100 22 61
+join_network 20 100 22 66
+join_network 22 100 22 66
+join_network 23 100 22 62
+ctrl wait 40 >/dev/null
+ec_before_src=$(info 19 100 22)
+ec_after_src=$(info 19 100 22)
+ec_before_rcv=$(info 23 100 22)
+ec_after_rcv=$(info 23 100 22)
+echo "  source before: $ec_before_src"
+echo "  source after:  $ec_after_src"
+echo "  receiver before: $ec_before_rcv"
+echo "  receiver after:  $ec_after_rcv"
+ec_src_ticks=$(( $(time_of "$ec_after_src") - $(time_of "$ec_before_src") ))
+ec_moved=$(( $(energy_of "$ec_before_src") - $(energy_of "$ec_after_src") ))
+ec_rcv_ticks=$(( $(time_of "$ec_after_rcv") - $(time_of "$ec_before_rcv") ))
+ec_arrived=$(( $(energy_of "$ec_after_rcv") - $(energy_of "$ec_before_rcv") ))
+echo "  seeded transfer: source -$ec_moved FE in $ec_src_ticks ticks; receiver +$ec_arrived FE in $ec_rcv_ticks ticks"
+[ "$ec_src_ticks" -gt 0 ] || fail "the two seeded source reads have the same game time"
+[ "$ec_rcv_ticks" -gt 0 ] || fail "the two seeded receiver reads have the same game time"
+[ "$ec_moved" -gt 0 ] || fail "the seeded rig moved no energy from the source"
+[ "$ec_arrived" -gt 0 ] || fail "the seeded rig did not fill the receiver"
+[ "$ec_moved" -le $(( 400000 * ec_src_ticks )) ] || fail "seeded source moved $ec_moved FE in $ec_src_ticks ticks, faster than the seeded 400000 FE/t"
+[ "$ec_moved" -ge $(( 400000 * (ec_src_ticks - 2) )) ] || fail "seeded source moved $ec_moved FE in $ec_src_ticks ticks, slower than the seeded 400000 FE/t"
+[ "$ec_arrived" -le $(( 400000 * ec_rcv_ticks )) ] || fail "seeded receiver gained $ec_arrived FE in $ec_rcv_ticks ticks, faster than the seeded 400000 FE/t"
+[ "$ec_arrived" -ge $(( 400000 * (ec_rcv_ticks - 2) )) ] || fail "seeded receiver gained $ec_arrived FE in $ec_rcv_ticks ticks, slower than the seeded 400000 FE/t"
+if [ "$SELFTEST" = 1 ]; then
+    echo "  SELFTEST: expecting the seeded transfer to have carried at the unseeded 800000 FE/t (this must fail)"
+    [ "$ec_moved" -ne $(( 800000 * ec_src_ticks )) ] || fail "SELFTEST inverted-energyconfig-transfer: the seeded rig carried exactly 800000 FE/t, as it should"
+fi
+echo "ENERGYCONFIG: with defaultLimit=400000 reloaded mid-run, a fresh plug read limit 400000 FE/t and a 400000 FE buffer exact (parsed; the unseeded control fresh plug read 800000 exact before), and a gargantuan-to-gargantuan rig through that seeded plug and point carried exactly 400000 FE/t over both measured windows (source loss and receiver gain, parsed t= windows)"
+
+echo "PASS: redstone between bedrock or a flux block and obsidian becomes flux dust on a left-click (a stone base is refused, an empty press does nothing, 576 redstone gives 512 dust and leaves a stack), all seven carried shaped recipes craft with their declared id and count and consume their ingredients (two wrong patterns stay empty), the two storage upgrades and six config wipes craft with their declared ids and counts and consume their ingredients (four wrong patterns stay empty), an unlinked network moved nothing; joined, the plug drained the source at 120,000 FE/t, the network carried it two blocks to the point, the point filled the receiver, FE was conserved, a point on another network carried nothing, a full receiver refused more, breaking a device keeps its energy/settings (loaded 1234567 FE on network 4242 restored exactly, empty plain, wipe kept energy, upgrade summed six carried basics, and a joined controller kept network 4242 config-only through break and place), a player holding a chargeable stack beside a joined controller gained whole item inserts exactly as the source lost them while a foreign-network controller beside them gained nothing, and wireless slot classes charged the non-selected hotbar, armor and off-hand stacks exactly while the selected stack gained nothing under HOT_BAR only, and the wireless setting persisted per world (store line parsed exact, relaunch charged again with no wireless command re-issued, a never-configured fresh-world profile gained exactly 0), and the block blacklist refused a listed basic storage beside a plug (plug gained exactly 0, source unmoved) while the unlisted control beside it drained and filled at exactly 120,000 FE/t with FE conserved, and the mid-run-reloaded config gates held in game (enableFluxRecipe=false left all 8 redstone in the gap and made no dust while restoring true made the press yield exactly 8 again, and basic_flux_storage on itemBlackListStrings held a joined basic at exactly 0 FE while unlisting it charged the same rig at the proved rate with sourceJ's loss exact, and the [energy] defaultLimit seeded mid-run made a fresh plug read limit 400000 FE/t exact (unseeded control 800000 parsed) while a gargantuan-to-gargantuan rig through it carried exactly 400000 FE/t over both measured windows)"

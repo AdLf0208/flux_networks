@@ -43,10 +43,10 @@ use mod_api::{
 
 use crate::runtime::{
     BASIC_CAPACITY, BASIC_TRANSFER, BlacklistConfig, ConfigWipe, ControllerConfig, DEFAULT_LIMIT,
-    Device, DeviceCarry, DeviceKind, GARGANTUAN_CAPACITY, GARGANTUAN_TRANSFER, GapAfter,
-    HERCULEAN_CAPACITY, HERCULEAN_TRANSFER, INVALID_NETWORK, PRI_GAIN_MAX, PatternCell,
+    Device, DeviceCarry, DeviceKind, EnergyConfig, GARGANTUAN_CAPACITY, GARGANTUAN_TRANSFER,
+    GapAfter, HERCULEAN_CAPACITY, HERCULEAN_TRANSFER, INVALID_NETWORK, PRI_GAIN_MAX, PatternCell,
     ServerConfig, StorageUpgrade, WirelessPhase, WirelessSetting, WirelessSlot, block_blacklisted,
-    carried_controller, carried_device, charge_room, clamp_priority, clamp_stored_energy,
+    carried_controller_with, carried_device, charge_room, clamp_priority, clamp_stored_energy,
     comparator_strength, created_dust, creation_particles, format_server_config,
     format_wireless_store, gap_after, item_blacklisted, parse_server_config, parse_wireless_store,
     plan_cycle, plug_pull, point_push, pull_cap, storage_config_source, storage_item_buffer,
@@ -378,10 +378,18 @@ fn carry_patch(carry: &DeviceCarry, type_id: &str) -> Compound {
 /// A controller's configuration, read from its saved compound at upstream's defaults
 /// (`network_id` absent means unlinked, `limit` absent means the default limit).
 fn controller_config_from(nbt: &Compound) -> ControllerConfig {
+    controller_config_from_energy(nbt, &server_config_snapshot().energy)
+}
+
+/// [`controller_config_from`] against an explicit `[energy]` table
+/// (slice 11): a controller with no stored `limit` starts at the live
+/// `defaultLimit`, as upstream's handler starts at the current
+/// `FluxConfig.defaultLimit`.
+fn controller_config_from_energy(nbt: &Compound, energy: &EnergyConfig) -> ControllerConfig {
     let mut config = ControllerConfig::new(read_int_or(nbt, "network_id", INVALID_NETWORK));
     config.priority = read_int(nbt, "priority");
     config.surge = read_flag(nbt, "surge_mode");
-    config.limit = read_int_or(nbt, "limit", DEFAULT_LIMIT);
+    config.limit = read_int_or(nbt, "limit", energy.default_limit);
     config.clamp();
     config
 }
@@ -1038,11 +1046,23 @@ fn read_flag(nbt: &Compound, key: &str) -> bool {
 /// transfer are properties of the block (upstream reads them from the config), so only the
 /// settings a player changes are stored.
 fn device_from(block: &str, nbt: &Compound) -> Option<Device> {
+    device_from_energy(block, nbt, &server_config_snapshot().energy)
+}
+
+/// [`device_from`] against an explicit `[energy]` table (slice 11): the
+/// capacity and the absent-`limit` default follow the live limits — a
+/// fresh plug/point takes `defaultLimit` (upstream's handler starts
+/// there), a storage its tier pair, and a storage's capacity is read
+/// live exactly as upstream's `getMaxEnergyStorage()` reads
+/// `FluxConfig` afresh. A stored `limit` still wins. The declared
+/// `block_energy` buffers stay at the upstream defaults (register-time;
+/// blocked parts in notes).
+fn device_from_energy(block: &str, nbt: &Compound, energy: &EnergyConfig) -> Option<Device> {
     let kind = device_kind(block)?;
     let (capacity, transfer) = match kind {
-        DeviceKind::Storage => storage_sizes(block),
+        DeviceKind::Storage => energy.tier_sizes(block),
         DeviceKind::Plug | DeviceKind::Point | DeviceKind::Controller => {
-            (DEFAULT_LIMIT, DEFAULT_LIMIT)
+            (energy.default_limit, energy.default_limit)
         }
     };
     let mut device = Device::new(kind, read_int_or(nbt, "network_id", INVALID_NETWORK));
@@ -1285,16 +1305,19 @@ const MOD_ID: &str = "fluxnetworks";
 const BLACKLIST_CAP: usize = 1024;
 
 /// The live registered server config (slice 10: `[general]` press switch
-/// plus the slice-9 `[blacklist]` lists, one file). It starts press-on
-/// with empty lists — a `vec!` cannot build the phantom default in a
-/// static — and `config_loading` replaces it before any tick can read
-/// it, exactly as slice 9's empty table was replaced (its deviation 5).
+/// plus the slice-9 `[blacklist]` lists, one file; slice 11 adds the
+/// `[energy]` limits). It starts press-on with empty lists — a `vec!`
+/// cannot build the phantom default in a static — and the upstream
+/// `[energy]` defaults, and `config_loading` replaces it before any tick
+/// can read it, exactly as slice 9's empty table was replaced (its
+/// deviation 5; the energy defaults need no load to be correct).
 static SERVER_CONFIG: Mutex<ServerConfig> = Mutex::new(ServerConfig {
     enable_flux_recipe: true,
     blacklist: BlacklistConfig {
         blocks: Vec::new(),
         items: Vec::new(),
     },
+    energy: EnergyConfig::defaults(),
 });
 
 fn server_config_snapshot() -> ServerConfig {
@@ -1760,14 +1783,23 @@ impl Hooks for Mod {
         let Some(saved) = level.block_entity_data(entity) else {
             return Flow::Continue;
         };
+        let live_energy = server_config_snapshot().energy;
         let patch = if block == CONTROLLER {
             let energy = read_int(&saved, "energy").clamp(0, DEFAULT_LIMIT);
-            carried_controller(&controller_config_from(&saved))
-                .map(|carry| controller_carry_patch(&carry, &block, energy))
+            carried_controller_with(
+                &controller_config_from_energy(&saved, &live_energy),
+                live_energy.default_limit,
+            )
+            .map(|carry| controller_carry_patch(&carry, &block, energy))
         } else if device_kind(&block).is_some() {
-            match (device_from(&block, &saved), buffer_of(&block)) {
-                (Some(device), Some(buffer)) => carried_device(&device, buffer.max_insert)
-                    .map(|carry| carry_patch(&carry, &block)),
+            match (
+                device_from_energy(&block, &saved, &live_energy),
+                buffer_of(&block),
+            ) {
+                (Some(device), Some(_buffer)) => {
+                    carried_device(&device, live_energy.transfer_for(&block))
+                        .map(|carry| carry_patch(&carry, &block))
+                }
                 _ => None,
             }
         } else {
@@ -3162,8 +3194,8 @@ mod tests {
     #[test]
     fn a_broken_controllers_patch_carries_config_without_energy() {
         let tag = |compound: &Compound, key: &str| compound.get(&key.into()).cloned();
-        let carry =
-            carried_controller(&ControllerConfig::new(4242)).expect("a joined controller carries");
+        let carry = carried_controller_with(&ControllerConfig::new(4242), DEFAULT_LIMIT)
+            .expect("a joined controller carries");
         let patch = controller_carry_patch(&carry, CONTROLLER, 0);
 
         let Some(Tag::Compound(payload)) = tag(&patch, BLOCK_ENTITY_DATA_COMPONENT) else {
@@ -3232,5 +3264,42 @@ mod tests {
             0,
             "a plain stack holds nothing"
         );
+    }
+
+    /// Slice 11: a fresh device (no stored `limit`) takes the live
+    /// `[energy]` defaults at read — `defaultLimit` for a plug/point/
+    /// controller, its tier pair for a storage — while a stored `limit`
+    /// (the carry paths write one) still wins, as upstream's per-device
+    /// limit does.
+    #[test]
+    fn a_fresh_device_takes_the_seeded_energy_defaults() {
+        let seeded = EnergyConfig {
+            default_limit: 400_000,
+            herculean_capacity: 20_000_000,
+            herculean_transfer: 150_000,
+            ..EnergyConfig::default()
+        };
+        let empty = Compound::new();
+        let plug = device_from_energy(PLUG, &empty, &seeded).expect("a plug is a device");
+        assert_eq!(plug.limit, 400_000, "fresh plug limit follows defaultLimit");
+        assert_eq!(
+            plug.capacity, 400_000,
+            "fresh plug buffer is one seeded limit"
+        );
+        let point = device_from_energy(POINT, &empty, &seeded).expect("a point is a device");
+        assert_eq!(point.limit, 400_000);
+        let storage =
+            device_from_energy(HERCULEAN_STORAGE, &empty, &seeded).expect("a storage is a device");
+        assert_eq!(storage.capacity, 20_000_000);
+        assert_eq!(storage.limit, 150_000);
+        let controller = controller_config_from_energy(&empty, &seeded);
+        assert_eq!(
+            controller.limit, 400_000,
+            "a fresh controller starts at the seeded defaultLimit"
+        );
+        let mut stored = Compound::new();
+        stored.insert("limit".into(), Tag::Int(1234));
+        let kept = device_from_energy(PLUG, &stored, &seeded).expect("a plug is a device");
+        assert_eq!(kept.limit, 1234, "a stored per-device limit still wins");
     }
 }

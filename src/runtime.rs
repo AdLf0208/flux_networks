@@ -620,12 +620,22 @@ impl ControllerConfig {
 /// is untouched (no network, default priority and limit, no surge): an
 /// untouched controller drops plain, as an untouched device does.
 pub fn carried_controller(config: &ControllerConfig) -> Option<ControllerConfig> {
+    carried_controller_with(config, DEFAULT_LIMIT)
+}
+
+/// [`carried_controller`] against a live `defaultLimit` (slice 11): a
+/// controller that took the seeded default at read is untouched against
+/// that default, not against the upstream constant.
+pub fn carried_controller_with(
+    config: &ControllerConfig,
+    default_limit: i32,
+) -> Option<ControllerConfig> {
     let mut clamped = *config;
     clamped.clamp();
     if clamped.network == INVALID_NETWORK
         && clamped.priority == 0
         && !clamped.surge
-        && clamped.limit == DEFAULT_LIMIT
+        && clamped.limit == default_limit.max(0)
     {
         return None;
     }
@@ -896,12 +906,92 @@ impl Default for BlacklistConfig {
     }
 }
 
+/// The `[energy]` limits (`FluxConfig.java:233-261`): `defaultLimit` and
+/// the three tier capacity/transfer pairs, upstream defaults
+/// 800000 / 2000000+20000 / 16000000+120000 / 128000000+720000, each
+/// `defineInRange(key, default, 0, Long.MAX_VALUE)` upstream.
+///
+/// Slice 11 reads them live where the pin allows (gate: the readout and
+/// the runtime transfer caps of a device with no stored limit; the
+/// register-time `block_energy` declarations stay at these defaults —
+/// blocked parts recorded in notes). Upstream's ranges end at
+/// `Long.MAX_VALUE`; this port's energy is the SDK's `i32` everywhere
+/// (every default fits), so values clamp to `0..=i32::MAX`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EnergyConfig {
+    /// `energy.defaultLimit`: a plug's, point's and controller's starting
+    /// transfer limit (their handlers' initial `mLimit` upstream).
+    pub default_limit: i32,
+    /// `energy.basicCapacity`: a basic storage's maximum energy.
+    pub basic_capacity: i32,
+    /// `energy.basicTransfer`: a basic storage's starting transfer limit.
+    pub basic_transfer: i32,
+    /// `energy.herculeanCapacity`.
+    pub herculean_capacity: i32,
+    /// `energy.herculeanTransfer`.
+    pub herculean_transfer: i32,
+    /// `energy.gargantuanCapacity`.
+    pub gargantuan_capacity: i32,
+    /// `energy.gargantuanTransfer`.
+    pub gargantuan_transfer: i32,
+}
+
+impl EnergyConfig {
+    /// Upstream's `[energy]` defaults.
+    #[must_use]
+    pub const fn defaults() -> Self {
+        Self {
+            default_limit: DEFAULT_LIMIT,
+            basic_capacity: BASIC_CAPACITY,
+            basic_transfer: BASIC_TRANSFER,
+            herculean_capacity: HERCULEAN_CAPACITY,
+            herculean_transfer: HERCULEAN_TRANSFER,
+            gargantuan_capacity: GARGANTUAN_CAPACITY,
+            gargantuan_transfer: GARGANTUAN_TRANSFER,
+        }
+    }
+
+    /// A storage block's `(capacity, transfer)` under these limits; any
+    /// other block id takes the basic tier (the glue only asks for the
+    /// three storage ids).
+    #[must_use]
+    pub fn tier_sizes(&self, block: &str) -> (i32, i32) {
+        match block {
+            "fluxnetworks:herculean_flux_storage" => {
+                (self.herculean_capacity, self.herculean_transfer)
+            }
+            "fluxnetworks:gargantuan_flux_storage" => {
+                (self.gargantuan_capacity, self.gargantuan_transfer)
+            }
+            _ => (self.basic_capacity, self.basic_transfer),
+        }
+    }
+
+    /// The starting transfer limit of `block` under these limits: a
+    /// storage's tier transfer, every other device's `defaultLimit`.
+    #[must_use]
+    pub fn transfer_for(&self, block: &str) -> i32 {
+        match block {
+            "fluxnetworks:basic_flux_storage" => self.basic_transfer,
+            "fluxnetworks:herculean_flux_storage" => self.herculean_transfer,
+            "fluxnetworks:gargantuan_flux_storage" => self.gargantuan_transfer,
+            _ => self.default_limit,
+        }
+    }
+}
+
+impl Default for EnergyConfig {
+    fn default() -> Self {
+        Self::defaults()
+    }
+}
+
 /// The registered server config whole (`FluxConfig.Server`): the
-/// `[general]` creating-flux switch and the `[blacklist]` lists ride one
-/// file (`config/fluxnetworks-server.toml`), loaded and reloaded together
-/// (`Server.load()`, `FluxConfig.java:269,272`). Only those two sections
-/// are read; upstream's other keys (limits, chunk loading, …) stay
-/// hard-coded, as slice 9 recorded.
+/// `[general]` creating-flux switch, the `[blacklist]` lists and the
+/// `[energy]` limits ride one file (`config/fluxnetworks-server.toml`),
+/// loaded and reloaded together (`Server.load()`,
+/// `FluxConfig.java:269,272,275-281`). Only those three sections are
+/// read; upstream's other keys (chunk loading, …) stay hard-coded.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ServerConfig {
     /// `general.enableFluxRecipe` (default `true`): whether redstone
@@ -911,6 +1001,8 @@ pub struct ServerConfig {
     pub enable_flux_recipe: bool,
     /// The `[blacklist]` lists (slice 9).
     pub blacklist: BlacklistConfig,
+    /// The `[energy]` limits (slice 11).
+    pub energy: EnergyConfig,
 }
 
 impl Default for ServerConfig {
@@ -918,6 +1010,7 @@ impl Default for ServerConfig {
         Self {
             enable_flux_recipe: CREATION_ENABLED,
             blacklist: BlacklistConfig::default(),
+            energy: EnergyConfig::defaults(),
         }
     }
 }
@@ -958,14 +1051,24 @@ fn quoted_entries(value: &str) -> Vec<String> {
     entries
 }
 
+/// One `[energy]` value: its first token as an integer (TOML `_`
+/// separators allowed), clamped to this port's energy range
+/// `0..=i32::MAX` (upstream ranges end at `Long.MAX_VALUE`); `None` for
+/// an unreadable value, which keeps the default.
+fn energy_value(value: &str) -> Option<i32> {
+    let token = value.split_whitespace().next()?;
+    let parsed: i64 = token.replace('_', "").parse().ok()?;
+    Some(parsed.clamp(0, i64::from(i32::MAX)) as i32)
+}
+
 /// Parse the registered server config (slice 10: the `[general]` press
-/// switch and, as slice 9, the `[blacklist]` lists). A key the file
-/// carries replaces its default whole (an explicit `[]` is an empty list);
-/// a key it omits keeps the upstream default, as NeoForge fills the spec's
-/// default for a missing key. `enableFluxRecipe` reads its first token
-/// (`true`/`false`); any other value keeps the current (default `true`).
-/// Unknown keys are ignored, so a file carrying upstream's other
-/// `FluxConfig` sections parses fine.
+/// switch and, as slice 9, the `[blacklist]` lists; slice 11 adds the
+/// `[energy]` limits). A key the file carries replaces its default whole
+/// (an explicit `[]` is an empty list); a key it omits keeps the upstream
+/// default, as NeoForge fills the spec's default for a missing key.
+/// `enableFluxRecipe` reads its first token (`true`/`false`); any other
+/// value keeps the current (default `true`). Unknown keys are ignored,
+/// so a file carrying upstream's other `FluxConfig` sections parses fine.
 #[must_use]
 pub fn parse_server_config(text: &str) -> ServerConfig {
     let mut config = ServerConfig::default();
@@ -995,6 +1098,21 @@ pub fn parse_server_config(text: &str) -> ServerConfig {
                     {
                         target.push(entry);
                     }
+                }
+            }
+            "defaultLimit" | "basicCapacity" | "basicTransfer" | "herculeanCapacity"
+            | "herculeanTransfer" | "gargantuanCapacity" | "gargantuanTransfer" => {
+                if let Some(parsed) = energy_value(value) {
+                    let field = match key.trim() {
+                        "defaultLimit" => &mut config.energy.default_limit,
+                        "basicCapacity" => &mut config.energy.basic_capacity,
+                        "basicTransfer" => &mut config.energy.basic_transfer,
+                        "herculeanCapacity" => &mut config.energy.herculean_capacity,
+                        "herculeanTransfer" => &mut config.energy.herculean_transfer,
+                        "gargantuanCapacity" => &mut config.energy.gargantuan_capacity,
+                        _ => &mut config.energy.gargantuan_transfer,
+                    };
+                    *field = parsed;
                 }
             }
             _ => continue,
@@ -1042,9 +1160,37 @@ pub fn format_blacklist_config(config: &BlacklistConfig) -> String {
     )
 }
 
+/// The `[energy]` section exactly as the registered config writes it.
+fn format_energy_section(config: &EnergyConfig) -> String {
+    format!(
+        "[energy]\n\
+         # The default transfer limit of a Flux Plug, Point and Controller\n\
+         defaultLimit = {}\n\
+         # The maximum energy storage of a Basic Flux Storage\n\
+         basicCapacity = {}\n\
+         # The default transfer limit of a Basic Flux Storage\n\
+         basicTransfer = {}\n\
+         # The maximum energy storage of a Herculean Flux Storage\n\
+         herculeanCapacity = {}\n\
+         # The default transfer limit of a Herculean Flux Storage\n\
+         herculeanTransfer = {}\n\
+         # The maximum energy storage of a Gargantuan Flux Storage\n\
+         gargantuanCapacity = {}\n\
+         # The default transfer limit of a Gargantuan Flux Storage\n\
+         gargantuanTransfer = {}\n",
+        config.default_limit,
+        config.basic_capacity,
+        config.basic_transfer,
+        config.herculean_capacity,
+        config.herculean_transfer,
+        config.gargantuan_capacity,
+        config.gargantuan_transfer
+    )
+}
+
 /// The registered server config as it is written when the file is missing:
 /// upstream's `[general]` default (`enableFluxRecipe = true`) above the
-/// `[blacklist]` defaults, in one file.
+/// `[blacklist]` defaults and the `[energy]` defaults, in one file.
 #[must_use]
 pub fn format_server_config(config: &ServerConfig) -> String {
     format!(
@@ -1052,9 +1198,11 @@ pub fn format_server_config(config: &ServerConfig) -> String {
          [general]\n\
          # Enables redstone being compressed with the bedrock and obsidian to get flux dusts.\n\
          enableFluxRecipe = {}\n\
+         {}\
          {}",
         config.enable_flux_recipe,
-        format_blacklist_section(&config.blacklist)
+        format_blacklist_section(&config.blacklist),
+        format_energy_section(&config.energy)
     )
 }
 
@@ -2338,9 +2486,150 @@ mod tests {
                 blocks: vec!["minecraft:stone".to_owned()],
                 items: vec!["fluxnetworks:basic_flux_storage".to_owned()],
             },
+            energy: EnergyConfig::defaults(),
         };
         let text = format_server_config(&config);
         assert!(text.contains("enableFluxRecipe = false"), "text: {text}");
         assert_eq!(parse_server_config(&text), config);
+    }
+
+    // ---- slice 11: the `[energy]` limits (`FluxConfig.java:233-261`) ------------------------
+
+    /// `FluxConfig.java:234-261` defines the `[energy]` defaults:
+    /// `defaultLimit` 800000 and the three tier capacity/transfer pairs.
+    /// A config without the section carries exactly those.
+    #[test]
+    fn the_energy_defaults_are_upstreams() {
+        let energy = EnergyConfig::default();
+        assert_eq!(energy.default_limit, DEFAULT_LIMIT);
+        assert_eq!(energy.basic_capacity, BASIC_CAPACITY);
+        assert_eq!(energy.basic_transfer, BASIC_TRANSFER);
+        assert_eq!(energy.herculean_capacity, HERCULEAN_CAPACITY);
+        assert_eq!(energy.herculean_transfer, HERCULEAN_TRANSFER);
+        assert_eq!(energy.gargantuan_capacity, GARGANTUAN_CAPACITY);
+        assert_eq!(energy.gargantuan_transfer, GARGANTUAN_TRANSFER);
+        assert_eq!(parse_server_config("").energy, energy);
+        assert_eq!(parse_server_config("[energy]\n").energy, energy);
+    }
+
+    /// A key the file carries replaces its default; a key it omits keeps
+    /// the upstream default (NeoForge fills the spec default).
+    #[test]
+    fn seeded_energy_limits_replace_only_the_keys_they_name() {
+        let text = "[energy]\n\
+            defaultLimit = 400000\n\
+            basicCapacity = 3000000\n\
+            basicTransfer = 25000\n\
+            herculeanCapacity = 20000000\n\
+            herculeanTransfer = 150000\n\
+            gargantuanCapacity = 130000000\n\
+            gargantuanTransfer = 700000\n";
+        let energy = parse_server_config(text).energy;
+        assert_eq!(energy.default_limit, 400_000);
+        assert_eq!(energy.basic_capacity, 3_000_000);
+        assert_eq!(energy.basic_transfer, 25_000);
+        assert_eq!(energy.herculean_capacity, 20_000_000);
+        assert_eq!(energy.herculean_transfer, 150_000);
+        assert_eq!(energy.gargantuan_capacity, 130_000_000);
+        assert_eq!(energy.gargantuan_transfer, 700_000);
+        let only = parse_server_config("defaultLimit = 400000\n").energy;
+        assert_eq!(only.default_limit, 400_000);
+        assert_eq!(
+            only.herculean_capacity, HERCULEAN_CAPACITY,
+            "an omitted tier key keeps its default"
+        );
+    }
+
+    /// Values follow the port's energy range: upstream ranges are
+    /// `0..Long.MAX_VALUE` (`:237` and twins), this port's energy is the
+    /// SDK's `i32`, so a negative clamps to 0, an over-`i32` value clamps
+    /// to `i32::MAX`, and an unreadable one keeps the default.
+    #[test]
+    fn energy_values_clamp_to_the_port_range() {
+        assert_eq!(
+            parse_server_config("defaultLimit = soon\n")
+                .energy
+                .default_limit,
+            DEFAULT_LIMIT,
+            "an unreadable value keeps the default"
+        );
+        assert_eq!(
+            parse_server_config("defaultLimit = -5\n")
+                .energy
+                .default_limit,
+            0,
+            "below the range clamps to its floor"
+        );
+        assert_eq!(
+            parse_server_config("defaultLimit = 3000000000\n")
+                .energy
+                .default_limit,
+            i32::MAX,
+            "above the port's int range clamps to its ceiling"
+        );
+    }
+
+    /// The default text carries the `[energy]` section with the upstream
+    /// defaults, and a seeded config round-trips through it whole.
+    #[test]
+    fn the_default_server_config_carries_the_energy_section() {
+        let text = format_server_config(&ServerConfig::default());
+        assert!(text.contains("[energy]"), "default text: {text}");
+        assert!(
+            text.contains("defaultLimit = 800000"),
+            "default text: {text}"
+        );
+        assert!(
+            text.contains("basicCapacity = 2000000"),
+            "default text: {text}"
+        );
+        assert!(
+            text.contains("herculeanTransfer = 120000"),
+            "default text: {text}"
+        );
+        assert!(
+            text.contains("gargantuanCapacity = 128000000"),
+            "default text: {text}"
+        );
+        let seeded = ServerConfig {
+            energy: EnergyConfig {
+                default_limit: 400_000,
+                ..EnergyConfig::default()
+            },
+            ..ServerConfig::default()
+        };
+        assert_eq!(
+            parse_server_config(&format_server_config(&seeded)),
+            seeded,
+            "a seeded defaultLimit survives the write/read round-trip"
+        );
+    }
+
+    /// The per-block derivation the glue reads live: a plug/point/
+    /// controller takes `defaultLimit` as capacity and transfer, a
+    /// storage its tier's pair.
+    #[test]
+    fn tier_sizes_follow_the_seeded_energy() {
+        let energy = EnergyConfig {
+            default_limit: 400_000,
+            herculean_capacity: 20_000_000,
+            herculean_transfer: 150_000,
+            ..EnergyConfig::default()
+        };
+        assert_eq!(
+            energy.tier_sizes("fluxnetworks:herculean_flux_storage"),
+            (20_000_000, 150_000)
+        );
+        assert_eq!(
+            energy.tier_sizes("fluxnetworks:basic_flux_storage"),
+            (BASIC_CAPACITY, BASIC_TRANSFER)
+        );
+        assert_eq!(energy.transfer_for("fluxnetworks:flux_plug"), 400_000);
+        assert_eq!(energy.transfer_for("fluxnetworks:flux_point"), 400_000);
+        assert_eq!(energy.transfer_for("fluxnetworks:flux_controller"), 400_000);
+        assert_eq!(
+            energy.transfer_for("fluxnetworks:gargantuan_flux_storage"),
+            GARGANTUAN_TRANSFER
+        );
     }
 }
