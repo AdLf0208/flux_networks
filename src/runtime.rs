@@ -42,12 +42,15 @@ pub const PRI_GAIN_MAX: i32 = 100_000;
 pub const STORAGE_PRI_DIFF: i32 = 1_000_000;
 
 /// What a flux block is. A storage is both a plug and a point, as upstream's
-/// `IFluxStorage extends IFluxPoint, IFluxPlug`.
+/// `IFluxStorage extends IFluxPoint, IFluxPlug`. A controller is a point
+/// consumer only (`IFluxController extends IFluxPoint`, slice 6): it takes
+/// from the cycle into its wireless demand buffer and never gives back.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeviceKind {
     Plug,
     Point,
     Storage,
+    Controller,
 }
 
 impl DeviceKind {
@@ -58,14 +61,14 @@ impl DeviceKind {
 
     /// Does this device take energy from the network (`IFluxPoint`)?
     pub const fn is_point(self) -> bool {
-        matches!(self, Self::Point | Self::Storage)
+        matches!(self, Self::Point | Self::Storage | Self::Controller)
     }
 
-    /// The network buffer's capacity: a plug's and a point's buffer holds one
-    /// cycle's limit, a storage its tier's capacity.
+    /// The network buffer's capacity: a plug's, a point's and a controller's
+    /// buffer holds one cycle's limit, a storage its tier's capacity.
     pub const fn capacity(self) -> i32 {
         match self {
-            Self::Plug | Self::Point => DEFAULT_LIMIT,
+            Self::Plug | Self::Point | Self::Controller => DEFAULT_LIMIT,
             Self::Storage => BASIC_CAPACITY,
         }
     }
@@ -73,7 +76,7 @@ impl DeviceKind {
     /// The transfer limit this block starts with (`FluxConfig`).
     pub const fn transfer(self) -> i32 {
         match self {
-            Self::Plug | Self::Point => DEFAULT_LIMIT,
+            Self::Plug | Self::Point | Self::Controller => DEFAULT_LIMIT,
             Self::Storage => BASIC_TRANSFER,
         }
     }
@@ -125,7 +128,7 @@ impl Device {
         };
         match self.kind {
             DeviceKind::Storage => base.saturating_sub(STORAGE_PRI_DIFF),
-            DeviceKind::Plug | DeviceKind::Point => base,
+            DeviceKind::Plug | DeviceKind::Point | DeviceKind::Controller => base,
         }
     }
 
@@ -135,13 +138,16 @@ impl Device {
     }
 
     /// `TransferHandler.getRequest()`: how much this device wants from the
-    /// network this cycle. A plug never asks; a point asks for what it still
-    /// lacks of its desire; a storage asks for the room it has, up to its own
-    /// limit.
+    /// network this cycle. A plug never asks; a point (and a controller,
+    /// whose desire is its stacks' sampled room) asks for what it still
+    /// lacks of its desire; a storage asks for the room it has, up to its
+    /// own limit.
     pub fn request(&self) -> i32 {
         match self.kind {
             DeviceKind::Plug => 0,
-            DeviceKind::Point => self.desired.saturating_sub(self.buffer).max(0),
+            DeviceKind::Point | DeviceKind::Controller => {
+                self.desired.saturating_sub(self.buffer).max(0)
+            }
             DeviceKind::Storage => self.room().min(self.limit.max(0)).max(0),
         }
     }
@@ -197,7 +203,7 @@ pub fn plan_cycle(devices: &[Device]) -> Vec<Transfer> {
     fn request(devices: &[Device], buffer: &[i32], taken: &[i32], i: usize) -> i32 {
         match devices[i].kind {
             DeviceKind::Plug => 0,
-            DeviceKind::Point => (devices[i].desired - buffer[i]).max(0),
+            DeviceKind::Point | DeviceKind::Controller => (devices[i].desired - buffer[i]).max(0),
             DeviceKind::Storage => (devices[i].capacity - buffer[i])
                 .min(devices[i].limit.max(0) - taken[i])
                 .max(0),
@@ -628,6 +634,129 @@ pub fn carried_controller(config: &ControllerConfig) -> Option<ControllerConfig>
 /// `TransferHandler.setLimit`: never negative, never above the buffer.
 pub fn clamp_limit(limit: i32, capacity: i32) -> i32 {
     limit.clamp(0, capacity)
+}
+
+// ---- slice 6: controller wireless charging (upstream's `FluxPlayerData` + demand buffer) ----
+
+/// `WirelessType` bits, by ordinal: enable, main hand, off hand, hotbar,
+/// armor. (Upstream's INVENTORY bit is never activated; curios do not exist
+/// at this pin.)
+pub const WIRELESS_ENABLE: i32 = 1;
+/// The selected stack (`inventory.getSelected()` upstream).
+pub const WIRELESS_MAIN_HAND: i32 = 2;
+/// The off-hand stack.
+pub const WIRELESS_OFF_HAND: i32 = 4;
+/// Hotbar slots other than the selected one (declared, not ported).
+pub const WIRELESS_HOT_BAR: i32 = 8;
+/// Armour slots (declared, not ported).
+pub const WIRELESS_ARMOR: i32 = 16;
+
+/// A slot class wireless charging may fill (the two this port serves).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WirelessSlot {
+    /// The selected stack.
+    MainHand,
+    /// The off-hand stack.
+    OffHand,
+}
+
+impl WirelessSlot {
+    /// The `WirelessType` bit that enables this slot.
+    pub const fn bit(self) -> i32 {
+        match self {
+            Self::MainHand => WIRELESS_MAIN_HAND,
+            Self::OffHand => WIRELESS_OFF_HAND,
+        }
+    }
+}
+
+/// One player's wireless choice (`FluxPlayerData`): which network to draw
+/// from, and which slot classes are on. Defaults charge nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WirelessSetting {
+    /// The network the player joined wirelessly ([`INVALID_NETWORK`] = none).
+    pub network: i32,
+    /// The `WirelessType` bits; 0 = off.
+    pub mode: i32,
+}
+
+impl Default for WirelessSetting {
+    fn default() -> Self {
+        Self {
+            network: INVALID_NETWORK,
+            mode: 0,
+        }
+    }
+}
+
+impl WirelessSetting {
+    /// Whether this setting lets a controller on `controller_network`
+    /// charge the player's `slot` stack: same joined network, wireless
+    /// enabled, and the slot class on. Upstream also requires network
+    /// membership, which this port does not model (slice 1 deviation 4).
+    pub fn charges(&self, controller_network: i32, slot: WirelessSlot) -> bool {
+        controller_network != INVALID_NETWORK
+            && self.network == controller_network
+            && self.mode & WIRELESS_ENABLE != 0
+            && self.mode & slot.bit() != 0
+    }
+}
+
+/// How much one chargeable stack can still take of an `offer`: its room,
+/// clamped at nothing.
+pub fn charge_room(held: i32, capacity: i32, offer: i32) -> i32 {
+    offer.max(0).min(capacity.saturating_sub(held).max(0))
+}
+
+/// A controller's sampled demand (`chargeAllItems(limit, true)` clamped by
+/// the limit): the eligible stacks' rooms summed, capped at `limit`.
+/// Negative rooms count as nothing.
+pub fn wireless_demand(rooms: &[i32], limit: i32) -> i32 {
+    let total = rooms
+        .iter()
+        .fold(0_i32, |acc, room| acc.saturating_add((*room).max(0)));
+    total.min(limit.max(0))
+}
+
+/// Where a tick falls in upstream's 4-cycle wireless cadence
+/// (`(mTimer & 3)`: 2 samples demand, 0 sends). The port reads the phase
+/// off the level game time instead of a per-handler counter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WirelessPhase {
+    /// Recompute the demand a controller asks for.
+    Sample,
+    /// Send the buffer into the eligible stacks.
+    Send,
+    /// Neither: the cycle only feeds the buffer toward the sampled demand.
+    Idle,
+}
+
+/// The wireless phase of `game_time`.
+pub fn wireless_phase(game_time: i64) -> WirelessPhase {
+    match game_time.rem_euclid(4) {
+        0 => WirelessPhase::Send,
+        2 => WirelessPhase::Sample,
+        _ => WirelessPhase::Idle,
+    }
+}
+
+/// The item-energy buffer a storage *item* declares (slice 6 deviation,
+/// gate): `(capacity, max_insert, max_extract)` — its tier's capacity and
+/// its block's per-call transfer, both ways. Every other jar item declares
+/// none, as upstream.
+pub fn storage_item_buffer(block: &str) -> Option<(i32, i32, i32)> {
+    match block {
+        "fluxnetworks:basic_flux_storage" => Some((BASIC_CAPACITY, BASIC_TRANSFER, BASIC_TRANSFER)),
+        "fluxnetworks:herculean_flux_storage" => {
+            Some((HERCULEAN_CAPACITY, HERCULEAN_TRANSFER, HERCULEAN_TRANSFER))
+        }
+        "fluxnetworks:gargantuan_flux_storage" => Some((
+            GARGANTUAN_CAPACITY,
+            GARGANTUAN_TRANSFER,
+            GARGANTUAN_TRANSFER,
+        )),
+        _ => None,
+    }
 }
 
 /// `EnergyType.FE.getStorage`'s comparator strength, as the readout prints it.
@@ -1332,6 +1461,198 @@ mod tests {
             carried_controller(&doctored).is_some(),
             "one changed setting is a configuration worth carrying"
         );
+    }
+
+    // ---- slice 6: controller wireless charging (upstream's demand buffer) -------------------
+
+    /// The controller is a point-like consumer (`IFluxController extends
+    /// IFluxPoint`): it takes from the cycle and never gives to it, at the
+    /// default limit, with a user/surge priority like a plug or point.
+    #[test]
+    fn the_controller_is_a_point_consumer_not_a_plug() {
+        let controller = DeviceKind::Controller;
+        assert!(controller.is_point(), "a controller takes from the network");
+        assert!(
+            !controller.is_plug(),
+            "a controller never feeds the network"
+        );
+        assert_eq!(controller.capacity(), DEFAULT_LIMIT);
+        assert_eq!(controller.transfer(), DEFAULT_LIMIT);
+
+        let mut device = Device::new(DeviceKind::Controller, 77);
+        assert_eq!(device.limit, DEFAULT_LIMIT);
+        assert_eq!(device.effective_priority(), 0);
+        device.surge = true;
+        assert_eq!(device.effective_priority(), PRI_GAIN_MAX);
+        assert_ne!(
+            device.effective_priority() + STORAGE_PRI_DIFF,
+            0,
+            "no storage offset applies to a controller"
+        );
+    }
+
+    /// The cycle feeds a controller to its sampled demand, the way it feeds
+    /// a point: a plug gives what the controller still lacks of its desire,
+    /// no more than the plug holds.
+    #[test]
+    fn the_cycle_feeds_a_controller_to_its_sampled_demand() {
+        let mut controller = Device::new(DeviceKind::Controller, 77);
+        controller.desired = 1_000;
+        assert_eq!(controller.request(), 1_000, "desired minus an empty buffer");
+        let devices = [plug(400), controller.clone()];
+        assert_eq!(
+            plan_cycle(&devices),
+            vec![Transfer {
+                from: 0,
+                to: 1,
+                amount: 400
+            }],
+            "the plug gives only what it holds"
+        );
+
+        controller.buffer = 700;
+        assert_eq!(controller.request(), 300, "the rest of the desire");
+        let devices = [plug(1_000), controller];
+        assert_eq!(
+            plan_cycle(&devices),
+            vec![Transfer {
+                from: 0,
+                to: 1,
+                amount: 300
+            }]
+        );
+    }
+
+    /// Eligibility is upstream's three-part join (gate): the player's
+    /// wireless network is the controller's, wireless is enabled, and the
+    /// slot class is on. Defaults (no setting) charge nothing, enable-only
+    /// charges nothing, and an unlinked controller is served by nobody.
+    #[test]
+    fn a_wireless_setting_gates_on_network_enable_and_slot() {
+        let off = WirelessSetting::default();
+        assert!(
+            !off.charges(77, WirelessSlot::MainHand),
+            "the default charges nothing"
+        );
+
+        let enabled_only = WirelessSetting {
+            network: 77,
+            mode: WIRELESS_ENABLE,
+        };
+        assert!(
+            !enabled_only.charges(77, WirelessSlot::MainHand),
+            "enable alone selects no slot (upstream skips it too)"
+        );
+
+        let main = WirelessSetting {
+            network: 77,
+            mode: WIRELESS_ENABLE | WIRELESS_MAIN_HAND,
+        };
+        assert!(main.charges(77, WirelessSlot::MainHand));
+        assert!(!main.charges(77, WirelessSlot::OffHand), "main only");
+        assert!(
+            !main.charges(78, WirelessSlot::MainHand),
+            "a foreign network"
+        );
+        assert!(
+            !main.charges(INVALID_NETWORK, WirelessSlot::MainHand),
+            "an unlinked controller serves nobody"
+        );
+
+        let offhand = WirelessSetting {
+            network: 77,
+            mode: WIRELESS_ENABLE | WIRELESS_OFF_HAND,
+        };
+        assert!(offhand.charges(77, WirelessSlot::OffHand));
+        assert!(!offhand.charges(77, WirelessSlot::MainHand));
+
+        let no_network = WirelessSetting {
+            network: INVALID_NETWORK,
+            mode: WIRELESS_ENABLE | WIRELESS_MAIN_HAND,
+        };
+        assert!(!no_network.charges(INVALID_NETWORK, WirelessSlot::MainHand));
+    }
+
+    /// One stack takes no more than the room it has, the offer it is given,
+    /// and never a negative amount.
+    #[test]
+    fn a_chargeable_stack_takes_only_its_room() {
+        assert_eq!(charge_room(0, 2_000_000, 800_000), 800_000);
+        assert_eq!(charge_room(1_999_000, 2_000_000, 800_000), 1_000);
+        assert_eq!(
+            charge_room(2_000_000, 2_000_000, 800_000),
+            0,
+            "full takes nothing"
+        );
+        assert_eq!(charge_room(0, 2_000_000, 0), 0);
+        assert_eq!(
+            charge_room(0, 2_000_000, -5),
+            0,
+            "a negative offer is nothing"
+        );
+        assert_eq!(
+            charge_room(9_000_000, 2_000_000, 800_000),
+            0,
+            "an over-full stack has no room"
+        );
+    }
+
+    /// The sampled demand is the stacks' rooms summed, capped at the
+    /// controller's limit — one player's hands cannot ask for more than
+    /// the cycle may move in a send.
+    #[test]
+    fn wireless_demand_sums_rooms_capped_at_the_limit() {
+        assert_eq!(wireless_demand(&[100, 200], 800_000), 300);
+        assert_eq!(wireless_demand(&[700_000, 700_000], 800_000), 800_000);
+        assert_eq!(wireless_demand(&[], 800_000), 0);
+        assert_eq!(wireless_demand(&[100, -50], 800_000), 100);
+        assert_eq!(
+            wireless_demand(&[100], 0),
+            0,
+            "a zero limit asks for nothing"
+        );
+    }
+
+    /// Upstream samples demand when `timer & 3 == 2` and sends when
+    /// `timer & 3 == 0`; the port reads the same phases off the level clock.
+    #[test]
+    fn wireless_phases_sample_and_send_every_fourth_tick() {
+        assert_eq!(wireless_phase(0), WirelessPhase::Send);
+        assert_eq!(wireless_phase(1), WirelessPhase::Idle);
+        assert_eq!(wireless_phase(2), WirelessPhase::Sample);
+        assert_eq!(wireless_phase(3), WirelessPhase::Idle);
+        assert_eq!(wireless_phase(4), WirelessPhase::Send);
+        assert_eq!(wireless_phase(6), WirelessPhase::Sample);
+        assert_eq!(wireless_phase(-2), WirelessPhase::Sample);
+        assert_eq!(wireless_phase(-1), WirelessPhase::Idle);
+    }
+
+    /// The storage items' own energy buffers (the slice-6 deviation the
+    /// gate records): each tier's capacity, its block's transfer per call,
+    /// both ways. Nothing else in the jar declares an item buffer.
+    #[test]
+    fn storage_item_buffers_follow_the_tiers() {
+        assert_eq!(
+            storage_item_buffer(BASIC),
+            Some((BASIC_CAPACITY, BASIC_TRANSFER, BASIC_TRANSFER))
+        );
+        assert_eq!(
+            storage_item_buffer("fluxnetworks:herculean_flux_storage"),
+            Some((HERCULEAN_CAPACITY, HERCULEAN_TRANSFER, HERCULEAN_TRANSFER))
+        );
+        assert_eq!(
+            storage_item_buffer("fluxnetworks:gargantuan_flux_storage"),
+            Some((
+                GARGANTUAN_CAPACITY,
+                GARGANTUAN_TRANSFER,
+                GARGANTUAN_TRANSFER
+            ))
+        );
+        assert_eq!(storage_item_buffer("fluxnetworks:flux_plug"), None);
+        assert_eq!(storage_item_buffer("fluxnetworks:flux_point"), None);
+        assert_eq!(storage_item_buffer("fluxnetworks:flux_controller"), None);
+        assert_eq!(storage_item_buffer("fluxnetworks:flux_dust"), None);
+        assert_eq!(storage_item_buffer("minecraft:stone"), None);
     }
 
     #[test]

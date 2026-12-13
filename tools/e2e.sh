@@ -811,4 +811,127 @@ echo "CONTROLLERBE: a joined controller kept network 4242 config-only through br
 ctrl command "gamemode creative" >/dev/null
 echo "BREAKKEEP: a loaded storage kept its exact FE/network/priority through break and place, an empty device dropped plain, a wipe kept 7654321 FE with its config gone, and six carried basics upgraded to a herculean holding 600000 FE on network 55"
 
-echo "PASS: redstone between bedrock or a flux block and obsidian becomes flux dust on a left-click (a stone base is refused, an empty press does nothing, 576 redstone gives 512 dust and leaves a stack), all seven carried shaped recipes craft with their declared id and count and consume their ingredients (two wrong patterns stay empty), the two storage upgrades and six config wipes craft with their declared ids and counts and consume their ingredients (four wrong patterns stay empty), an unlinked network moved nothing; joined, the plug drained the source at 120,000 FE/t, the network carried it two blocks to the point, the point filled the receiver, FE was conserved, a point on another network carried nothing, a full receiver refused more, and breaking a device keeps its energy/settings (loaded 1234567 FE on network 4242 restored exactly, empty plain, wipe kept energy, upgrade summed six carried basics, and a joined controller kept network 4242 config-only through break and place)"
+# ---- slice 6: controller wireless charging (the demand buffer) ------------------------------
+# Two little networks side by side on z=20, the player standing between the two
+# controllers holding one plain basic storage item (the chargeable stack: its
+# payload energy is its buffer, slice 6's item declaration):
+#   (8,100,20)  herculean source network 10     (15,100,20) herculean source network 99
+#   (9,100,20)  flux_plug    network 77         (14,100,20) flux_plug    network 78
+#   (11,100,20) flux_controller network 77      (13,100,20) flux_controller network 78
+# The player's wireless setting (`/fluxnetworks wireless <net> <mode>`, mode 3 =
+# ENABLE|MAIN_HAND) names one network at a time, as upstream's FluxPlayerData
+# does. Joined to 77, the held stack gains exactly what sourceJ loses minus
+# what settles in plugJ/controllerJ buffers, while the foreign network 78 —
+# player beside its controller too — moves nothing. Flipped to 78, the held
+# stack gains from sourceF instead and controllerJ's buffer does not move.
+
+wc_stack_energy() { # the held basic's payload energy (0 when it carries none)
+    local line
+    ctrl command "data get entity @s Inventory" >/dev/null
+    ctrl wait 6 >/dev/null
+    line=$(ctrl messages 12 | jq -r '.chat[]' | grep -m1 'has the following entity data' || true)
+    [ -n "$line" ] || fail "no /data get reply for the held basic storage: $(ctrl messages 12 | jq -c .chat)"
+    eval "$(python3 "$PORT/tools/parse_carry.py" "$line" fluxnetworks:basic_flux_storage energyonly)" \
+        || fail "the held basic storage did not parse: $line"
+    if [ "$energy" = none ]; then echo 0; else echo "$energy"; fi
+}
+wc_poll_gain() { # WC_FROM: wait until the held stack exceeds WC_FROM (echoes the new total)
+    local tries=0 now
+    while [ "$tries" -lt 40 ]; do
+        ctrl wait 20 >/dev/null
+        now=$(wc_stack_energy)
+        if [ "$now" -gt "$WC_FROM" ]; then echo "$now"; return; fi
+        tries=$((tries + 1))
+    done
+    fail "the held stack stayed at $WC_FROM FE through wireless charging"
+}
+wc_freeze() { # wireless off, then let the last sampled demand settle out
+    say "fluxnetworks wireless -1 0"
+    ctrl wait 40 >/dev/null
+}
+
+echo "== WC1: a player joined to network 77 charges the held stack from sourceJ; the foreign network 78 beside them moves nothing =="
+ctrl command "clear @s fluxnetworks:basic_flux_storage" >/dev/null
+ctrl wait 6 >/dev/null
+place 8 100 20 fluxnetworks:herculean_flux_storage
+place 9 100 20 fluxnetworks:flux_plug
+place 11 100 20 fluxnetworks:flux_controller
+place 13 100 20 fluxnetworks:flux_controller
+place 14 100 20 fluxnetworks:flux_plug
+place 15 100 20 fluxnetworks:herculean_flux_storage
+join_network 8 100 20 10
+join_network 9 100 20 77
+join_network 11 100 20 77
+join_network 15 100 20 99
+join_network 14 100 20 78
+join_network 13 100 20 78
+set_energy 8 100 20 16000000
+set_energy 15 100 20 16000000
+ctrl tp 12.5 100 20.5 >/dev/null
+ctrl command "item replace entity @s hotbar.0 with fluxnetworks:basic_flux_storage 1" >/dev/null
+ctrl wait 6 >/dev/null
+ctrl select 1 >/dev/null
+ctrl wait 4 >/dev/null
+[ "$(ctrl inventory | jq -r '.held.item // empty')" = "fluxnetworks:basic_flux_storage" ] \
+    || fail "the basic storage is not held: $(ctrl inventory | jq -c '{held}') "
+wc_from=$(wc_stack_energy)
+echo "  held stack starts at $wc_from FE"
+[ "$wc_from" = 0 ] || fail "the plain held basic already holds $wc_from FE"
+# Join wireless to network 77 (mode 3 = ENABLE|MAIN_HAND) and let it charge.
+say "fluxnetworks wireless 77 3"
+ctrl wait 10 >/dev/null
+ctrl messages 12 | jq -r '.chat[]' | grep -qx "Wireless charging set to network 77 mode 3." \
+    || fail "the wireless command did not answer: $(ctrl messages 12 | jq -c .chat)"
+WC_FROM=$wc_from
+wc_after=$(wc_poll_gain)
+echo "  held stack: $wc_from -> $wc_after FE"
+wc_freeze
+wc_stack1=$(wc_stack_energy)
+srcJ_line=$(info 8 100 20); plugJ_line=$(info 9 100 20); ctrlJ_line=$(info 11 100 20)
+srcF_line=$(info 15 100 20); plugF_line=$(info 14 100 20); ctrlF_line=$(info 13 100 20)
+wc_gain=$((wc_stack1 - wc_from))
+wc_lost=$((16000000 - $(energy_of "$srcJ_line")))
+wc_settled=$(( $(energy_of "$plugJ_line") + $(energy_of "$ctrlJ_line") ))
+echo "  joined: held +$wc_gain FE; sourceJ lost $wc_lost FE; settled plugJ+controllerJ $wc_settled FE"
+echo "    sourceJ: $srcJ_line"; echo "    plugJ: $plugJ_line"; echo "    controllerJ: $ctrlJ_line"
+echo "  foreign: sourceF $(energy_of "$srcF_line") FE, plugF $(energy_of "$plugF_line") FE, controllerF $(energy_of "$ctrlF_line") FE (after)"
+[ "$wc_gain" -gt 0 ] || fail "the held stack gained nothing beside the joined controller"
+[ $((wc_gain % 20000)) -eq 0 ] || fail "the held stack gained $wc_gain FE, not whole 20000 FE item inserts"
+[ "$wc_lost" -eq $((wc_gain + wc_settled)) ] \
+    || fail "sourceJ lost $wc_lost FE but the stack gained $wc_gain FE and $wc_settled FE settled in plugJ/controllerJ"
+[ "$(energy_of "$srcF_line")" = 16000000 ] || fail "the foreign source moved while the player was joined to 77: $srcF_line"
+[ "$(energy_of "$plugF_line")" = 0 ] || fail "the foreign plug holds FE while the player was joined to 77: $plugF_line"
+[ "$(energy_of "$ctrlF_line")" = 0 ] || fail "the foreign controller holds FE while the player was joined to 77: $ctrlF_line"
+case "$ctrlJ_line" in *"wants 0,"*) ;; *) fail "controllerJ still wants FE after the freeze: $ctrlJ_line" ;; esac
+if [ "$SELFTEST" = 1 ]; then
+    echo "  SELFTEST: expecting the held stack to have gained nothing (this must fail)"
+    [ "$wc_gain" = 0 ] || fail "SELFTEST flipped: the held stack gained $wc_gain FE beside the joined controller, as it should"
+fi
+
+echo "== WC2: flipped to network 78, the held stack gains from sourceF and controllerJ does not move =="
+ctrlJ_before=$(energy_of "$ctrlJ_line")
+say "fluxnetworks wireless 78 3"
+ctrl wait 10 >/dev/null
+ctrl messages 12 | jq -r '.chat[]' | grep -qx "Wireless charging set to network 78 mode 3." \
+    || fail "the wireless flip did not answer: $(ctrl messages 12 | jq -c .chat)"
+WC_FROM=$wc_stack1
+wc_after2=$(wc_poll_gain)
+echo "  held stack: $wc_stack1 -> $wc_after2 FE"
+wc_freeze
+wc_stack2=$(wc_stack_energy)
+srcF_line=$(info 15 100 20); plugF_line=$(info 14 100 20); ctrlF_line=$(info 13 100 20)
+ctrlJ_line=$(info 11 100 20)
+wc_gain2=$((wc_stack2 - wc_stack1))
+wc_lost2=$((16000000 - $(energy_of "$srcF_line")))
+wc_settled2=$(( $(energy_of "$plugF_line") + $(energy_of "$ctrlF_line") ))
+echo "  flipped: held +$wc_gain2 FE; sourceF lost $wc_lost2 FE; settled plugF+controllerF $wc_settled2 FE"
+echo "    sourceF: $srcF_line"; echo "    plugF: $plugF_line"; echo "    controllerF: $ctrlF_line"; echo "    controllerJ now: $ctrlJ_line"
+[ "$wc_gain2" -gt 0 ] || fail "the held stack gained nothing after flipping to network 78"
+[ $((wc_gain2 % 20000)) -eq 0 ] || fail "the held stack gained $wc_gain2 FE, not whole 20000 FE item inserts"
+[ "$wc_lost2" -eq $((wc_gain2 + wc_settled2)) ] \
+    || fail "sourceF lost $wc_lost2 FE but the stack gained $wc_gain2 FE and $wc_settled2 FE settled in plugF/controllerF"
+[ "$(energy_of "$ctrlJ_line")" = "$ctrlJ_before" ] \
+    || fail "controllerJ's buffer moved after the flip to 78: $ctrlJ_line (was $ctrlJ_before FE)"
+echo "WIRELESSCHARGING: holding a basic storage beside a joined controller charged it by whole 20000 FE inserts exactly as sourceJ lost (settled plug/controller buffers counted), the foreign network's source/plug/controller stayed at 16000000/0/0 FE, and flipping the player's wireless join to 78 charged from sourceF instead while controllerJ's buffer stood still"
+
+echo "PASS: redstone between bedrock or a flux block and obsidian becomes flux dust on a left-click (a stone base is refused, an empty press does nothing, 576 redstone gives 512 dust and leaves a stack), all seven carried shaped recipes craft with their declared id and count and consume their ingredients (two wrong patterns stay empty), the two storage upgrades and six config wipes craft with their declared ids and counts and consume their ingredients (four wrong patterns stay empty), an unlinked network moved nothing; joined, the plug drained the source at 120,000 FE/t, the network carried it two blocks to the point, the point filled the receiver, FE was conserved, a point on another network carried nothing, a full receiver refused more, breaking a device keeps its energy/settings (loaded 1234567 FE on network 4242 restored exactly, empty plain, wipe kept energy, upgrade summed six carried basics, and a joined controller kept network 4242 config-only through break and place), and a player holding a chargeable stack beside a joined controller gained whole item inserts exactly as the source lost them while a foreign-network controller beside them gained nothing"

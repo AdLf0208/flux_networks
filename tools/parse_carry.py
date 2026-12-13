@@ -18,6 +18,9 @@ Modes (the third argument):
     config <network>            slice 5, controller only: device_config and the
                                 block_entity_data payload carry that network, with no
                                 payload energy and no stored_energy (config-only carry)
+    energyonly                  slice 6: report the payload energy of the first
+                                stack of the item (none when it carries no payload);
+                                ok when the item is in the inventory at all
 
 Prints shell assignments (ok=, energy=, network=, stored_energy=, has_config=) and
 exits 0 only when the expectation holds, so the assertion can fail.
@@ -138,6 +141,9 @@ def main(argv):
         want_energy, want_network = int(argv[3]), None
         ok = (has_payload and energy == want_energy and network is None
               and stored == want_energy and not has_config)
+    elif mode == "energyonly":
+        want_energy = want_network = None
+        ok = bool(entry)
     elif mode == "config":
         want_energy, want_network = None, int(argv[3])
         ok = (has_payload and has_config and network == want_network

@@ -28,21 +28,25 @@ use std::sync::{Mutex, OnceLock};
 use mod_api::{
     self, BlockDropsEvent, BlockEntityEvent, BlockEntityPart, BlockEntityTickEvent,
     BlockEntityTickReply, BlockEntityTicksEvent, BlockKey, BlockPart, BlockState, BlockUpdateFlags,
-    Command, CommandArgumentValue, CommandInvocation, ComponentTypesEvent, Compound, CraftingGrid,
-    CraftingRecipeCodec, CraftingRecipeKind, Direction, ENERGY, Flow, Hooks, Host, HostBlockStates,
-    HostSide, HostTransaction, Identifier, ItemKey, ItemStack, LeftClickBlockEvent, LevelHost,
-    LevelRef, LevelSide, LevelTickPostEvent, ModEnergyBuffer, ParticleKey, ParticleOptions,
-    RandomSource, RegisterCommandsEvent, Registrar, RegistrationContext, RunModCommandEvent,
-    ServerHost, SoundSource, Tag, TagsUpdatedEvent, Text, WorldLifecycleEvent, move_energy,
+    Command, CommandArgumentValue, CommandInvocation, ComponentId, ComponentTypesEvent, Compound,
+    CraftingGrid, CraftingRecipeCodec, CraftingRecipeKind, Direction, ENERGY, EnergyHandler, Flow,
+    GameMode, Hand, Hooks, Host, HostBlockStates, HostSide, HostTransaction, ITEM_ENERGY,
+    Identifier, ItemComponentHandler, ItemKey, ItemPlace, ItemStack, LeftClickBlockEvent,
+    LevelHost, LevelRef, LevelSide, LevelTickPostEvent, ModEnergyBuffer, ParticleKey,
+    ParticleOptions, PlayerTickPostEvent, RandomSource, RegisterCommandsEvent, Registrar,
+    RegistrationContext, RunModCommandEvent, ServerHost, SoundSource, Tag, TagsUpdatedEvent, Text,
+    Transaction, WorldLifecycleEvent, move_energy,
 };
 
 use crate::runtime::{
     BASIC_CAPACITY, BASIC_TRANSFER, ConfigWipe, ControllerConfig, DEFAULT_LIMIT, Device,
     DeviceCarry, DeviceKind, GARGANTUAN_CAPACITY, GARGANTUAN_TRANSFER, GapAfter,
     HERCULEAN_CAPACITY, HERCULEAN_TRANSFER, INVALID_NETWORK, PRI_GAIN_MAX, PatternCell,
-    StorageUpgrade, carried_controller, carried_device, clamp_priority, clamp_stored_energy,
-    comparator_strength, created_dust, creation_particles, gap_after, plan_cycle, plug_pull,
-    point_push, pull_cap, storage_config_source, summed_energy, wipe_preserves_energy,
+    StorageUpgrade, WirelessPhase, WirelessSetting, WirelessSlot, carried_controller,
+    carried_device, charge_room, clamp_priority, clamp_stored_energy, comparator_strength,
+    created_dust, creation_particles, gap_after, plan_cycle, plug_pull, point_push, pull_cap,
+    storage_config_source, storage_item_buffer, summed_energy, wipe_preserves_energy,
+    wireless_demand, wireless_phase,
 };
 
 /// The five devices (`RegistryBlocks` in the jar): a plug, a point and the three storages.
@@ -52,8 +56,8 @@ const BASIC_STORAGE: &str = "fluxnetworks:basic_flux_storage";
 const HERCULEAN_STORAGE: &str = "fluxnetworks:herculean_flux_storage";
 const GARGANTUAN_STORAGE: &str = "fluxnetworks:gargantuan_flux_storage";
 /// The controller: since slice 5 it declares a block entity for its configuration
-/// (upstream's `TileFluxController` is a `TileFluxDevice`), but no energy buffer and
-/// no cycle membership — its wireless charging stays unported.
+/// (upstream's `TileFluxController` is a `TileFluxDevice`); slice 6 gives it the
+/// wireless demand buffer and cycle membership as a point consumer.
 const CONTROLLER: &str = "fluxnetworks:flux_controller";
 
 /// The blocks and the item the "creating flux" mechanic names (upstream's `Blocks.OBSIDIAN`,
@@ -117,10 +121,24 @@ fn storage_sizes(block: &str) -> (i32, i32) {
 /// `block_entity_energy` hook, so a block another package declares is never touched: the old
 /// helper had to avoid writing `None` for a foreign block.
 fn buffer_of(block: &str) -> Option<ModEnergyBuffer> {
+    // Slice 6: the controller declares its wireless demand buffer (upstream
+    // keeps the same buffer internal and registers no block capability for
+    // it; at this pin the cycle can only feed a capability buffer).
+    if block == CONTROLLER {
+        return Some(ModEnergyBuffer {
+            capacity: DEFAULT_LIMIT,
+            max_insert: DEFAULT_LIMIT,
+            max_extract: DEFAULT_LIMIT,
+            insert_faces: [true; 6],
+            extract_faces: [true; 6],
+        });
+    }
     let kind = device_kind(block)?;
     let (capacity, transfer) = match kind {
         DeviceKind::Storage => storage_sizes(block),
-        DeviceKind::Plug | DeviceKind::Point => (DEFAULT_LIMIT, DEFAULT_LIMIT),
+        DeviceKind::Plug | DeviceKind::Point | DeviceKind::Controller => {
+            (DEFAULT_LIMIT, DEFAULT_LIMIT)
+        }
     };
     Some(ModEnergyBuffer {
         capacity,
@@ -298,6 +316,24 @@ fn entity_payload(type_id: &str, energy: i32, config: Option<&Compound>) -> Comp
     payload
 }
 
+/// The `energy` int (or long) a placement payload holds, or 0 when it holds none.
+fn payload_energy(payload: &Compound) -> i32 {
+    match payload.get(&"energy".into()) {
+        Some(Tag::Int(value)) => *value,
+        Some(Tag::Long(value)) => i32::try_from(*value).unwrap_or(i32::MAX),
+        _ => 0,
+    }
+}
+
+/// The payload as holding `energy`, every other key (network, priority,
+/// limit) preserved: what charging a carried stack in hand writes, so its
+/// configuration survives the charge.
+fn payload_with_energy(payload: &Compound, energy: i32) -> Compound {
+    let mut next = payload.clone();
+    next.insert("energy".into(), Tag::Int(energy));
+    next
+}
+
 /// Puts a `minecraft:block_entity_data` payload on a stack.
 fn attach_entity_payload(stack: &mut ItemStack, payload: Compound) -> bool {
     let mut patch = Compound::new();
@@ -328,12 +364,12 @@ fn carry_patch(carry: &DeviceCarry, type_id: &str) -> Compound {
 //
 // Upstream's `TileFluxController` is a `TileFluxDevice`: it persists `network_id`,
 // `priority`, `surge_mode` and `limit`, and its loot copies them as `device_config`.
-// This port declares that block entity (in `register`) but no energy buffer and no
-// ticking part: the controller takes no part in the energy cycle, and its wireless
-// charging — the buffer upstream's handler charges players' items from — is not
-// ported. The carry is therefore config-only: `device_config` plus the
-// `block_entity_data` payload placement merges, with no `energy` and no
-// `stored_energy` (there is no buffer to clamp). An untouched controller drops plain.
+// Slice 6 adds the wireless demand buffer upstream's handler charges players'
+// items from: the controller ticks, queues like a device, declares that buffer
+// and joins the cycle as a point consumer. The carry is config-plus-buffer:
+// `device_config` plus the `block_entity_data` payload placement merges, with
+// `stored_energy`/`energy` only while the buffer holds FE. An untouched
+// controller drops plain.
 
 /// A controller's configuration, read from its saved compound at upstream's defaults
 /// (`network_id` absent means unlinked, `limit` absent means the default limit).
@@ -346,10 +382,17 @@ fn controller_config_from(nbt: &Compound) -> ControllerConfig {
     config
 }
 
-/// A controller's status line: the network a player joined it to, read back exact,
-/// with the surge priority answered as a device's readout answers it. There is no
-/// FE buffer in the line because the controller declares none.
-fn controller_status_line(config: &ControllerConfig, pos: [i32; 3], time: i64) -> String {
+/// A controller's status line: its demand buffer and sampled want like a
+/// point's (slice 6 — it declares the buffer now), the network a player
+/// joined it to read back exact, and the surge priority answered as a
+/// device's readout answers it.
+fn controller_status_line(
+    config: &ControllerConfig,
+    buffer: i32,
+    wants: i32,
+    pos: [i32; 3],
+    time: i64,
+) -> String {
     let network = if config.network == INVALID_NETWORK {
         "none".to_owned()
     } else {
@@ -361,16 +404,19 @@ fn controller_status_line(config: &ControllerConfig, pos: [i32; 3], time: i64) -
         config.priority
     };
     format!(
-        "Flux Controller at {},{},{}: network {}, limit {} FE/t, priority {}, t={}",
-        pos[0], pos[1], pos[2], network, config.limit, priority, time
+        "Flux Controller at {},{},{}: {}/{} FE (network {}, limit {} FE/t, priority {}, wants {}, t={})",
+        pos[0], pos[1], pos[2], buffer, DEFAULT_LIMIT, network, config.limit, priority, wants, time
     )
 }
 
 /// The component patch a broken controller's drop carries: its configuration as
 /// `device_config`, and the same settings as the `minecraft:block_entity_data`
-/// payload vanilla placement merges into the successor's block entity. No
-/// `stored_energy` and no payload `energy`: the carry is config-only.
-fn controller_carry_patch(carry: &ControllerConfig, type_id: &str) -> Compound {
+/// payload vanilla placement merges into the successor's block entity. A
+/// controller holding FE in its demand buffer (`energy > 0`) also carries it
+/// as `stored_energy` and in the payload — upstream always writes both
+/// (`stored_energy = getTransferBuffer()`); an empty buffer carries neither,
+/// the slice-5 config-only rule, because defaults put 0 back on placement.
+fn controller_carry_patch(carry: &ControllerConfig, type_id: &str, energy: i32) -> Compound {
     let mut config = Compound::new();
     config.insert("network_id".into(), Tag::Int(carry.network));
     config.insert("priority".into(), Tag::Int(carry.priority));
@@ -378,6 +424,9 @@ fn controller_carry_patch(carry: &ControllerConfig, type_id: &str) -> Compound {
     config.insert("limit".into(), Tag::Int(carry.limit));
     let mut payload = Compound::new();
     payload.insert("id".into(), Tag::String(type_id.into()));
+    if energy != 0 {
+        payload.insert("energy".into(), Tag::Int(energy));
+    }
     for key in ["network_id", "priority", "surge_mode", "limit"] {
         if let Some(tag) = config.get(&key.into()) {
             payload.insert(key.into(), tag.clone());
@@ -385,8 +434,146 @@ fn controller_carry_patch(carry: &ControllerConfig, type_id: &str) -> Compound {
     }
     let mut patch = Compound::new();
     patch.insert(BLOCK_ENTITY_DATA_COMPONENT.into(), Tag::Compound(payload));
+    if energy != 0 {
+        patch.insert(STORED_ENERGY_COMPONENT.into(), Tag::Long(i64::from(energy)));
+    }
     patch.insert(DEVICE_CONFIG_COMPONENT.into(), Tag::Compound(config));
     patch
+}
+
+// ---- slice 6: a storage item's own energy buffer (the chargeable stack) -------------------
+//
+// Upstream registers no item capability for any flux item (gate), so no held
+// stack answers `horizon:item_energy` in a one-mod game. The port declares
+// one for the three storage items over the payload `energy` int they have
+// carried since slice 4 — the powah `MachineEnergy` pattern: one store, so
+// a storage charged in hand places with that charge. The controller's send
+// path is generic over this capability, so a foreign mod's answering item
+// charges identically in a combined game.
+
+/// One storage item at one place as `Capabilities.Energy.ITEM`: its tier's
+/// capacity, its block's transfer per call, kept in the stack's
+/// `minecraft:block_entity_data` payload (and mirrored to `stored_energy`
+/// when the stack carries it, as a slice-4 break drop does).
+struct StorageEnergy {
+    place: ItemPlace,
+    block: &'static str,
+    capacity: i32,
+    max_insert: i32,
+    max_extract: i32,
+}
+
+impl StorageEnergy {
+    fn new(
+        place: ItemPlace,
+        block: &'static str,
+        capacity: i32,
+        max_insert: i32,
+        max_extract: i32,
+    ) -> Self {
+        Self {
+            place,
+            block,
+            capacity,
+            max_insert,
+            max_extract,
+        }
+    }
+
+    /// The payload component handler of the item at the place.
+    fn payload_handler(&self) -> ItemComponentHandler {
+        ItemComponentHandler::new(
+            self.place.clone(),
+            ComponentId::new(BLOCK_ENTITY_DATA_COMPONENT)
+                .expect("`minecraft:block_entity_data` is a namespaced component id"),
+        )
+    }
+
+    /// The payload compound the place's stack carries, if any.
+    fn payload(&self, host: &mut dyn ServerHost) -> Option<Compound> {
+        match self.payload_handler().read(host) {
+            Some(Tag::Compound(payload)) => Some(payload),
+            _ => None,
+        }
+    }
+
+    /// What the item holds, clamped into its tier.
+    fn held(&self, host: &mut dyn ServerHost) -> i32 {
+        let held = self
+            .payload(host)
+            .map_or(0, |payload| payload_energy(&payload));
+        held.clamp(0, self.capacity.max(0))
+    }
+
+    /// Rewrites the item as holding `energy` (payload first, then the
+    /// `stored_energy` mirror when the stack carries one): `moved` when the
+    /// payload write went through, else 0.
+    fn rewrite(&self, host: &mut dyn ServerHost, tx: &Transaction, energy: i32, moved: i32) -> i32 {
+        let mut payload = self.payload(host).unwrap_or_default();
+        let id_tag = match payload.get(&"id".into()) {
+            Some(existing) => existing.clone(),
+            None => Tag::String(self.block.into()),
+        };
+        payload.insert("id".into(), id_tag);
+        let payload = payload_with_energy(&payload, energy);
+        if !self
+            .payload_handler()
+            .write(host, tx, Some(Tag::Compound(payload)))
+        {
+            return 0;
+        }
+        let has_stored = self
+            .place
+            .stack(host)
+            .and_then(|stack| stack_energy(&stack))
+            .is_some();
+        if has_stored {
+            let stored = ItemComponentHandler::new(
+                self.place.clone(),
+                ComponentId::new(STORED_ENERGY_COMPONENT)
+                    .expect("`fluxnetworks:stored_energy` is a namespaced component id"),
+            );
+            let _ = stored.write(host, tx, Some(Tag::Long(i64::from(energy))));
+        }
+        moved
+    }
+}
+
+impl EnergyHandler for StorageEnergy {
+    fn amount(&self, host: &mut dyn ServerHost) -> u32 {
+        u32::try_from(self.held(host)).unwrap_or(0)
+    }
+
+    fn capacity(&self, _host: &mut dyn ServerHost) -> u32 {
+        u32::try_from(self.capacity.max(0)).unwrap_or(0)
+    }
+
+    fn insert(&self, host: &mut dyn ServerHost, tx: &Transaction, amount: u32) -> u32 {
+        let held = self.held(host);
+        let offer = i32::try_from(amount)
+            .unwrap_or(i32::MAX)
+            .min(self.max_insert);
+        let moved = charge_room(held, self.capacity, offer);
+        match moved {
+            0 => 0,
+            moved => u32::try_from(self.rewrite(host, tx, held.saturating_add(moved), moved))
+                .unwrap_or(0),
+        }
+    }
+
+    fn extract(&self, host: &mut dyn ServerHost, tx: &Transaction, amount: u32) -> u32 {
+        let held = self.held(host);
+        let moved = i32::try_from(amount)
+            .unwrap_or(i32::MAX)
+            .min(self.max_extract)
+            .min(held)
+            .max(0);
+        match moved {
+            0 => 0,
+            moved => u32::try_from(self.rewrite(host, tx, held.saturating_sub(moved), moved))
+                .unwrap_or(0),
+        }
+    }
 }
 
 /// The item keys of the blocks a recipe may name, resolved once in `register` for the
@@ -816,6 +1003,7 @@ fn kind_name(kind: DeviceKind) -> &'static str {
         DeviceKind::Plug => "Flux Plug",
         DeviceKind::Point => "Flux Point",
         DeviceKind::Storage => "Flux Storage",
+        DeviceKind::Controller => "Flux Controller",
     }
 }
 
@@ -849,7 +1037,9 @@ fn device_from(block: &str, nbt: &Compound) -> Option<Device> {
     let kind = device_kind(block)?;
     let (capacity, transfer) = match kind {
         DeviceKind::Storage => storage_sizes(block),
-        DeviceKind::Plug | DeviceKind::Point => (DEFAULT_LIMIT, DEFAULT_LIMIT),
+        DeviceKind::Plug | DeviceKind::Point | DeviceKind::Controller => {
+            (DEFAULT_LIMIT, DEFAULT_LIMIT)
+        }
     };
     let mut device = Device::new(kind, read_int_or(nbt, "network_id", INVALID_NETWORK));
     device.capacity = capacity;
@@ -870,7 +1060,7 @@ fn status_line(device: &Device, pos: [i32; 3], time: i64) -> String {
         device.network.to_string()
     };
     let extra = match device.kind {
-        DeviceKind::Point => format!(", wants {}", device.desired),
+        DeviceKind::Point | DeviceKind::Controller => format!(", wants {}", device.desired),
         DeviceKind::Plug | DeviceKind::Storage => String::new(),
     };
     format!(
@@ -900,6 +1090,7 @@ fn subcommand(literals: &[String]) -> Option<Subcommand> {
         "energy" => Some(Subcommand::Energy),
         "network" => Some(Subcommand::Network),
         "priority" => Some(Subcommand::Priority),
+        "wireless" => Some(Subcommand::Wireless),
         _ => None,
     }
 }
@@ -915,6 +1106,8 @@ enum Subcommand {
     Network,
     /// Set a device's priority (also the configurator's).
     Priority,
+    /// Set the caller's own wireless network/mode (upstream's client packet).
+    Wireless,
 }
 
 /// Positions queued for this tick's network pass, by level.
@@ -982,6 +1175,52 @@ fn set_limiter(level: LevelRef, network: i32, value: i32) {
         .set((level, network), value);
 }
 
+/// Per-player wireless settings (`FluxPlayerData`'s stand-in): what network
+/// a player draws from and which slot classes are on, keyed by player UUID.
+/// In-memory only (upstream persists it) and FIFO-bounded like the limiter:
+/// a forgotten player simply charges nothing until they set it again.
+const WIRELESS_CAP: usize = 256;
+
+static WIRELESS_SETTINGS: Mutex<Vec<(u128, WirelessSetting)>> = Mutex::new(Vec::new());
+
+fn wireless_setting(player: u128) -> WirelessSetting {
+    WIRELESS_SETTINGS
+        .lock()
+        .expect("the wireless lock is held for one read")
+        .iter()
+        .find(|(uuid, _)| *uuid == player)
+        .map_or_else(WirelessSetting::default, |(_, setting)| *setting)
+}
+
+fn set_wireless(player: u128, setting: WirelessSetting) {
+    let mut settings = WIRELESS_SETTINGS
+        .lock()
+        .expect("the wireless lock is held for one write");
+    if let Some((_, stored)) = settings.iter_mut().find(|(uuid, _)| *uuid == player) {
+        *stored = setting;
+        return;
+    }
+    if settings.len() >= WIRELESS_CAP {
+        settings.remove(0);
+    }
+    settings.push((player, setting));
+}
+
+/// A controller's last sampled wireless demand (`mDesired`), held between
+/// samples as upstream holds it, keyed by level and position.
+static CONTROLLER_DESIRED: Mutex<BoundedLimiter<(LevelRef, [i32; 3])>> =
+    Mutex::new(BoundedLimiter {
+        entries: Vec::new(),
+    });
+
+/// The controllers the last network pass saw, per level:
+/// `(level, pos, network, limit)`. The send leg in `player_tick_post`
+/// reads it to find the controllers a joined player draws from; the pass
+/// rebuilds its level's entries every run.
+type ControllerAt = (LevelRef, [i32; 3], i32, i32);
+
+static CONTROLLER_REGISTRY: Mutex<Vec<ControllerAt>> = Mutex::new(Vec::new());
+
 fn queue(level: LevelRef, pos: [i32; 3]) {
     let mut queue = QUEUE.lock().expect("the queue lock is held for one push");
     if !queue
@@ -992,9 +1231,11 @@ fn queue(level: LevelRef, pos: [i32; 3]) {
     }
 }
 
-/// The four usages `/fluxnetworks` declares. All are administrative: each reads or writes a
+/// The five usages `/fluxnetworks` declares. Four are administrative: each reads or writes a
 /// device at coordinates the caller chooses, so they are operator diagnostics (level 2), not
 /// gameplay. Upstream's own control surface is its configurator GUI, which is not ported.
+/// The fifth, `wireless`, sets only the caller's own wireless network/mode (upstream's
+/// client packet), so it is self-service at level 0.
 fn declare_commands(commands: &mut Vec<Command>) {
     commands.push(Command::op("fluxnetworks info <pos:block_pos>", 2));
     commands.push(Command::op(
@@ -1008,6 +1249,9 @@ fn declare_commands(commands: &mut Vec<Command>) {
     commands.push(Command::op(
         "fluxnetworks priority <priority:integer> <pos:block_pos>",
         2,
+    ));
+    commands.push(Command::new(
+        "fluxnetworks wireless <network:integer> <mode:integer>",
     ));
 }
 
@@ -1061,15 +1305,36 @@ impl Hooks for Mod {
                 .expect("a block entity type this mod declares takes its own part");
         }
         // Slice 5: the controller's block entity type — declared per block like the
-        // devices', so its payload `id` is its block id — but with no `block_energy`
-        // buffer and a non-ticking part: it persists its configuration and takes no
-        // part in the energy cycle.
+        // devices', so its payload `id` is its block id. Slice 6: it also declares
+        // its wireless demand buffer (`block_energy`, upstream keeps the same
+        // buffer internal) and ticks, so it queues for the network pass as a
+        // point consumer.
+        let controller_block = r.block_key(CONTROLLER);
+        if let Some(buffer) = buffer_of(CONTROLLER) {
+            r.block_energy(&controller_block, buffer);
+        }
         let controller_kind = r
             .block_entity_type(CONTROLLER)
             .blocks(&[CONTROLLER])
             .build();
         r.block_entity_part(&controller_kind, ControllerPart)
             .expect("a block entity type this mod declares takes its own part");
+        // Slice 6: the three storage items answer `ITEM_ENERGY` over their
+        // payload energy (the gate's deviation) — the chargeable stacks the
+        // controller's send path fills, generic over any answering item.
+        for block in [BASIC_STORAGE, HERCULEAN_STORAGE, GARGANTUAN_STORAGE] {
+            if let Some((capacity, max_insert, max_extract)) = storage_item_buffer(block) {
+                r.item_capability(&ITEM_ENERGY, block, move |_, place| {
+                    Some(Box::new(StorageEnergy::new(
+                        place.clone(),
+                        block,
+                        capacity,
+                        max_insert,
+                        max_extract,
+                    )) as Box<dyn EnergyHandler>)
+                });
+            }
+        }
     }
 
     /// Before content loads: register the two component ids the crafting kinds carry, so a
@@ -1163,6 +1428,24 @@ impl Hooks for Mod {
                 } else {
                     feedback(host, NO_DEVICE);
                 }
+            }
+            Subcommand::Wireless => {
+                let (Some(network), Some(mode)) = (
+                    integer_argument(event.command.argument("network")),
+                    integer_argument(event.command.argument("mode")),
+                ) else {
+                    feedback(host, "Usage: /fluxnetworks wireless <network> <mode>");
+                    return Flow::Cancel;
+                };
+                let Some(player) = host.players().acting_player() else {
+                    feedback(host, "Wireless settings are the player's own; use chat.");
+                    return Flow::Cancel;
+                };
+                set_wireless(player.uuid(), WirelessSetting { network, mode });
+                feedback(
+                    host,
+                    &format!("Wireless charging set to network {network} mode {mode}."),
+                );
             }
         }
         Flow::Cancel
@@ -1288,8 +1571,9 @@ impl Hooks for Mod {
     /// placement merges it; the payload's `id` is the block id, the type declared for it in
     /// `register`), and the two crafting components ride beside it. An untouched device
     /// carries nothing and drops plain. Slice 5: the controller's drop carries its
-    /// configuration only (`device_config` + the payload, no energy — it declares no
-    /// buffer), and an untouched controller likewise drops plain.
+    /// configuration (`device_config` + the payload); slice 6 adds its buffer FE
+    /// (`stored_energy` + payload `energy`) while it holds any, and an untouched
+    /// controller likewise drops plain.
     fn block_drops(&self, level: &dyn LevelHost, event: &mut BlockDropsEvent<'_>) -> Flow {
         let Some(block) = level.state_block(event.state).map(str::to_owned) else {
             return Flow::Continue;
@@ -1301,8 +1585,9 @@ impl Hooks for Mod {
             return Flow::Continue;
         };
         let patch = if block == CONTROLLER {
+            let energy = read_int(&saved, "energy").clamp(0, DEFAULT_LIMIT);
             carried_controller(&controller_config_from(&saved))
-                .map(|carry| controller_carry_patch(&carry, &block))
+                .map(|carry| controller_carry_patch(&carry, &block, energy))
         } else if device_kind(&block).is_some() {
             match (device_from(&block, &saved), buffer_of(&block)) {
                 (Some(device), Some(buffer)) => carried_device(&device, buffer.max_insert)
@@ -1339,6 +1624,18 @@ impl Hooks for Mod {
             .lock()
             .expect("the limiter lock is held for one clear")
             .clear();
+        CONTROLLER_DESIRED
+            .lock()
+            .expect("the desired lock is held for one clear")
+            .clear();
+        WIRELESS_SETTINGS
+            .lock()
+            .expect("the wireless lock is held for one clear")
+            .clear();
+        CONTROLLER_REGISTRY
+            .lock()
+            .expect("the registry lock is held for one clear")
+            .clear();
     }
 
     /// After a level's tick: every network of that level runs one cycle. A block entity is out of
@@ -1348,6 +1645,18 @@ impl Hooks for Mod {
             return;
         };
         run_networks(&mut *host, event.level);
+    }
+
+    /// After a player's tick: the send half of wireless charging (slice 6).
+    /// The player's state is swapped in during their own tick, which is the
+    /// only context where a held-stack write lands (probe-wireless.log);
+    /// on Send phases the joined controllers of the player's level send
+    /// `min(buffer, limit)` into the eligible stacks.
+    fn player_tick_post(&self, host: HostSide, event: &mut PlayerTickPostEvent) {
+        let HostSide::Server(host) = host else {
+            return;
+        };
+        wireless_send(host, event.player);
     }
 }
 
@@ -1384,9 +1693,9 @@ impl BlockEntityPart for DevicePart {
     }
 }
 
-/// The controller's block entity (slice 5): it starts with an empty compound and
-/// does not tick — it persists its configuration for the command surface, the
-/// readout and the break carry, and queues nothing for the network pass.
+/// The controller's block entity (slice 5): it starts with an empty compound.
+/// Slice 6: it ticks and queues its position like a device, so the network
+/// pass runs it as a point consumer with its wireless demand buffer.
 struct ControllerPart;
 
 #[mod_api::horizon_part]
@@ -1400,6 +1709,18 @@ impl BlockEntityPart for ControllerPart {
         _event: &mut BlockEntityEvent<'_>,
     ) -> Option<Compound> {
         Some(Compound::new())
+    }
+
+    fn block_entity_ticks(&self, _host: &dyn Host, event: &mut BlockEntityTicksEvent<'_>) {
+        event.ticks = true;
+    }
+
+    fn block_entity_tick(&self, host: &mut dyn ServerHost, event: &mut BlockEntityTickEvent<'_>) {
+        let Some(level) = level_in_place(host) else {
+            return;
+        };
+        queue(level, event.pos);
+        *event.reply = BlockEntityTickReply::Unchanged;
     }
 }
 
@@ -1419,7 +1740,7 @@ fn run_networks(host: &mut dyn ServerHost, level: LevelRef) {
             later.push((queued_level, pos));
             continue;
         }
-        if let Some(device) = device_at(host, level, pos) {
+        if let Some(device) = member_at(host, level, pos) {
             members.push((pos, device));
         }
     }
@@ -1428,6 +1749,19 @@ fn run_networks(host: &mut dyn ServerHost, level: LevelRef) {
             .lock()
             .expect("the queue lock is held for one append")
             .extend(later);
+    }
+
+    // Refresh the controller registry the `player_tick_post` send leg reads.
+    {
+        let mut registry = CONTROLLER_REGISTRY
+            .lock()
+            .expect("the registry lock is held for one rebuild");
+        registry.retain(|(queued_level, _, _, _)| *queued_level != level);
+        for (pos, device) in &members {
+            if device.kind == DeviceKind::Controller {
+                registry.push((level, *pos, device.network, device.limit));
+            }
+        }
     }
 
     let mut networks: Vec<i32> = members
@@ -1462,7 +1796,7 @@ fn run_network(
     // device of this one (a device of another network is an outside block), so read the buffers
     // again before planning.
     for &index in &indices {
-        if let Some(device) = device_at(host, level, members[index].0) {
+        if let Some(device) = member_at(host, level, members[index].0) {
             members[index].1 = device;
         }
     }
@@ -1521,6 +1855,24 @@ fn run_network(
         members[index].1.desired = desired.min(members[index].1.limit);
     }
 
+    // 2b. Slice 6: on a Sample phase, every controller re-samples what its
+    // eligible players' stacks can take (`chargeAllItems(limit, true)`);
+    // between samples it keeps the last desire, as upstream's `mDesired`.
+    let phase = wireless_phase(level.game_time(host).unwrap_or(0));
+    if phase == WirelessPhase::Sample {
+        for &index in &indices {
+            if members[index].1.kind != DeviceKind::Controller {
+                continue;
+            }
+            let sampled = wireless_sample(host, network, members[index].1.limit);
+            members[index].1.desired = sampled;
+            CONTROLLER_DESIRED
+                .lock()
+                .expect("the desired lock is held for one write")
+                .set((level, members[index].0), sampled);
+        }
+    }
+
     // 3. Upstream's cycle: plugs in priority order feed the points that ask.
     let devices: Vec<Device> = indices
         .iter()
@@ -1577,6 +1929,14 @@ fn run_network(
             members[index].1.buffer = members[index].1.buffer.saturating_sub(moved);
         }
     }
+
+    // 4b. Slice 6: the send half of the wireless cadence
+    // (`sendToConsumers(min(buffer, limit))` on Send phases) runs in
+    // `player_tick_post`, not here: measured (probe-wireless.log), an item
+    // write through a by-UUID `PlayerHand` place at `level_tick_post`
+    // reports success but lands nowhere — the player's state is only
+    // swapped in during their own tick. The reads this pass does (demand
+    // sampling) work by UUID, so only the send moved.
 
     // 5. What this network still wants, for the next cycle's pull.
     let wanted = indices
@@ -1684,6 +2044,129 @@ fn move_fe(
     .min(max) as i32
 }
 
+/// The demand a controller on `network` samples this cycle:
+/// `chargeAllItems(limit, true)` over every online player's eligible
+/// main/off-hand stacks — each answering stack's room, summed and capped
+/// at `limit`. A stack answering no item-energy handler has no room to
+/// offer, exactly as upstream's connector-less stack is passed over.
+fn wireless_sample(host: &mut dyn ServerHost, network: i32, limit: i32) -> i32 {
+    let mut rooms: Vec<i32> = Vec::new();
+    for player in host.players().server_players() {
+        let setting = wireless_setting(player.uuid());
+        for (slot, hand) in [
+            (WirelessSlot::MainHand, Hand::Main),
+            (WirelessSlot::OffHand, Hand::Off),
+        ] {
+            if !setting.charges(network, slot) {
+                continue;
+            }
+            let place = ItemPlace::PlayerHand {
+                player: player.uuid(),
+                hand,
+            };
+            if let Some(capability) = place.capability(host, &ITEM_ENERGY) {
+                let room = capability
+                    .capacity(host)
+                    .saturating_sub(capability.amount(host));
+                rooms.push(i32::try_from(room).unwrap_or(i32::MAX));
+            }
+        }
+    }
+    wireless_demand(&rooms, limit)
+}
+
+/// Moves up to `max` FE out of the buffer at `from` into the item at
+/// `place`, in one transaction so a refused insert leaves both untouched.
+fn move_to_item(
+    host: &mut dyn ServerHost,
+    level: LevelRef,
+    from: [i32; 3],
+    place: &ItemPlace,
+    max: i32,
+) -> i32 {
+    let Ok(max) = u32::try_from(max) else {
+        return 0;
+    };
+    if max == 0 {
+        return 0;
+    }
+    host.transaction(|host, tx| -> Result<u32, ()> {
+        let Some(source) = level.capability(host, &ENERGY, from, Some(Direction::Up)) else {
+            return Ok(0);
+        };
+        let Some(target) = place.capability(host, &ITEM_ENERGY) else {
+            return Ok(0);
+        };
+        move_energy(host, &source, &target, max, tx).map_err(|_| ())
+    })
+    .unwrap_or(0)
+    .min(max) as i32
+}
+
+/// The send half of wireless charging for one player, in their own tick
+/// (their state swapped in): on a Send phase, every registered controller
+/// of the player's joined network in their level sends
+/// `min(buffer, limit)` into the player's eligible stacks, through the
+/// item-energy capability. Spectators draw nothing, as upstream's living
+/// member list does (slice 6 deviation: no separate alive read).
+fn wireless_send(host: &mut dyn ServerHost, player: mod_api::PlayerRef) {
+    let setting = wireless_setting(player.uuid());
+    if setting.network == INVALID_NETWORK || setting.mode == 0 {
+        return;
+    }
+    if player.game_mode(host) == Some(GameMode::Spectator) {
+        return;
+    }
+    let Some(dimension) = player.dimension(&*host) else {
+        return;
+    };
+    let Some(level) = host.level(&dimension.to_string()) else {
+        return;
+    };
+    if wireless_phase(level.game_time(host).unwrap_or(0)) != WirelessPhase::Send {
+        return;
+    }
+    let controllers: Vec<([i32; 3], i32, i32)> = CONTROLLER_REGISTRY
+        .lock()
+        .expect("the registry lock is held for one read")
+        .iter()
+        .filter(|(queued_level, _, network, _)| {
+            *queued_level == level && *network == setting.network
+        })
+        .map(|(_, pos, network, limit)| (*pos, *network, *limit))
+        .collect();
+    for (pos, network, limit) in controllers {
+        let Some(held) = energy_of(host, level, pos, Direction::Up) else {
+            continue;
+        };
+        let mut budget = held.min(limit.max(0)).max(0);
+        for slot in [WirelessSlot::MainHand, WirelessSlot::OffHand] {
+            if budget <= 0 {
+                break;
+            }
+            if !setting.charges(network, slot) {
+                continue;
+            }
+            // Writes go through the inventory slot, not the hand place:
+            // measured (probe-wireless.log, and rftoolsutility's porter
+            // note), a `PlayerHand` exchange outside a click transaction
+            // reports success but lands nowhere, while `PlayerSlot`
+            // writes persist. The demand sample above reads by hand fine.
+            let place = match slot {
+                WirelessSlot::MainHand => ItemPlace::PlayerSlot {
+                    player: player.uuid(),
+                    slot: i32::try_from(player.selected_slot(&*host).unwrap_or(0)).unwrap_or(0),
+                },
+                WirelessSlot::OffHand => ItemPlace::PlayerSlot {
+                    player: player.uuid(),
+                    slot: -106,
+                },
+            };
+            budget -= move_to_item(host, level, pos, &place, budget);
+        }
+    }
+}
+
 fn offset(pos: [i32; 3], side: Direction) -> [i32; 3] {
     let delta = side.normal();
     [pos[0] + delta[0], pos[1] + delta[1], pos[2] + delta[2]]
@@ -1695,7 +2178,7 @@ fn is_same_network(host: &dyn ServerHost, level: LevelRef, pos: [i32; 3], networ
     let Some(block) = block_at(host, level, pos) else {
         return false;
     };
-    if device_kind(&block).is_none() {
+    if device_kind(&block).is_none() && block != CONTROLLER {
         return false;
     }
     let Some(entity) = host.block_entity(level, pos) else {
@@ -1713,6 +2196,35 @@ fn device_at(host: &dyn ServerHost, level: LevelRef, pos: [i32; 3]) -> Option<De
     let entity = host.block_entity(level, pos)?;
     let data = entity.data(host)?;
     device_from(&block, &data)
+}
+
+/// The controller at `pos` as a cycle member (slice 6): a point-kind
+/// `Device` over its saved configuration and demand buffer, its last
+/// sampled wireless desire carried in `desired`.
+fn controller_at(host: &dyn ServerHost, level: LevelRef, pos: [i32; 3]) -> Option<Device> {
+    if block_at(host, level, pos)? != CONTROLLER {
+        return None;
+    }
+    let entity = host.block_entity(level, pos)?;
+    let data = entity.data(host)?;
+    let config = controller_config_from(&data);
+    let mut device = Device::new(DeviceKind::Controller, config.network);
+    device.capacity = DEFAULT_LIMIT;
+    device.priority = config.priority;
+    device.surge = config.surge;
+    device.limit = config.limit;
+    device.buffer = read_int(&data, "energy");
+    device.desired = CONTROLLER_DESIRED
+        .lock()
+        .expect("the desired lock is held for one read")
+        .get(&(level, pos));
+    device.clamp();
+    Some(device)
+}
+
+/// The cycle member at `pos`: a device, or the controller.
+fn member_at(host: &dyn ServerHost, level: LevelRef, pos: [i32; 3]) -> Option<Device> {
+    device_at(host, level, pos).or_else(|| controller_at(host, level, pos))
 }
 
 /// The block at `pos` in `level`, as its id.
@@ -1751,7 +2263,12 @@ fn readout(host: &mut dyn ServerHost, level: LevelRef, pos: [i32; 3]) -> String 
     match device_from(&block, &data) {
         Some(device) => status_line(&device, pos, time),
         None if block == CONTROLLER => {
-            controller_status_line(&controller_config_from(&data), pos, time)
+            let buffer = read_int(&data, "energy").clamp(0, DEFAULT_LIMIT);
+            let wants = CONTROLLER_DESIRED
+                .lock()
+                .expect("the desired lock is held for one read")
+                .get(&(level, pos));
+            controller_status_line(&controller_config_from(&data), buffer, wants, pos, time)
         }
         None => NO_DEVICE.to_owned(),
     }
@@ -1869,18 +2386,26 @@ mod tests {
     fn the_device_commands_are_operator_only() {
         let mut commands = Vec::new();
         declare_commands(&mut commands);
-        assert_eq!(commands.len(), 4, "every usage is declared");
+        assert_eq!(commands.len(), 5, "every usage is declared");
         for command in &commands {
             assert!(
                 command.usage.starts_with("fluxnetworks "),
                 "{} is this mod's",
                 command.usage
             );
-            assert_eq!(
-                command.level, 2,
-                "{} is an administrative harness control",
-                command.usage
-            );
+            if command.usage.contains("wireless") {
+                assert_eq!(
+                    command.level, 0,
+                    "{} sets only the caller's own wireless setting",
+                    command.usage
+                );
+            } else {
+                assert_eq!(
+                    command.level, 2,
+                    "{} is an administrative harness control",
+                    command.usage
+                );
+            }
         }
     }
 
@@ -2023,6 +2548,7 @@ mod tests {
         assert_eq!(subcommand(&our("energy")), Some(Subcommand::Energy));
         assert_eq!(subcommand(&our("network")), Some(Subcommand::Network));
         assert_eq!(subcommand(&our("priority")), Some(Subcommand::Priority));
+        assert_eq!(subcommand(&our("wireless")), Some(Subcommand::Wireless));
         assert_eq!(
             subcommand(&our("nothing")),
             None,
@@ -2195,7 +2721,10 @@ mod tests {
 
     /// Slice 5: a controller read from its compound keeps its network, priority, surge
     /// and limit at upstream's defaults, and its status line is the line the e2e parses
-    /// for `network <id>,` — with no FE buffer in it, because it declares none.
+    /// for `network <id>,`. Slice 6: the controller now declares its demand buffer, so
+    /// the line carries its FE and sampled want like a point's — and `buffer_of`
+    /// answers for it — while it is still not one of the five cycle devices
+    /// `device_from` reads.
     #[test]
     fn a_controller_read_from_its_compound_keeps_its_config() {
         let mut nbt = Compound::new();
@@ -2210,38 +2739,41 @@ mod tests {
         assert!(config.surge);
         assert_eq!(config.limit, 800_000);
         assert_eq!(
-            controller_status_line(&config, [24, 100, 18], 99),
-            "Flux Controller at 24,100,18: network 4242, limit 800000 FE/t, priority 100000, t=99",
+            controller_status_line(&config, 999, 120_000, [24, 100, 18], 99),
+            "Flux Controller at 24,100,18: 999/800000 FE (network 4242, limit 800000 FE/t, priority 100000, wants 120000, t=99)",
             "surge mode answers the gain priority, as a device's readout does"
         );
 
         let fresh = controller_config_from(&Compound::new());
         assert_eq!(fresh, ControllerConfig::new(INVALID_NETWORK));
         assert_eq!(
-            controller_status_line(&fresh, [24, 100, 18], 7),
-            "Flux Controller at 24,100,18: network none, limit 800000 FE/t, priority 0, t=7"
+            controller_status_line(&fresh, 0, 0, [24, 100, 18], 7),
+            "Flux Controller at 24,100,18: 0/800000 FE (network none, limit 800000 FE/t, priority 0, wants 0, t=7)"
         );
         assert_eq!(
             device_from(CONTROLLER, &nbt),
             None,
-            "the controller is still not an energy device of the network cycle"
+            "the controller is still not one of the five energy devices"
         );
-        assert_eq!(
-            buffer_of(CONTROLLER),
-            None,
-            "the controller declares no energy buffer to clamp or carry"
-        );
+        let buffer =
+            buffer_of(CONTROLLER).expect("slice 6: the controller declares its demand buffer");
+        assert_eq!(buffer.capacity, DEFAULT_LIMIT);
+        assert_eq!(buffer.max_insert, DEFAULT_LIMIT);
+        assert_eq!(buffer.max_extract, DEFAULT_LIMIT);
     }
 
     /// Slice 5: a broken joined controller's drop patch carries its configuration as
     /// `device_config` and as the payload vanilla placement applies — and no stored
-    /// energy and no payload `energy`, because the carry is config-only.
+    /// energy and no payload `energy` while its buffer is empty, because an empty
+    /// buffer carries nothing (slice 6 keeps that rule once the buffer exists).
+    /// A controller holding FE carries it like a device does (upstream always
+    /// writes `stored_energy = getTransferBuffer()`).
     #[test]
     fn a_broken_controllers_patch_carries_config_without_energy() {
         let tag = |compound: &Compound, key: &str| compound.get(&key.into()).cloned();
         let carry =
             carried_controller(&ControllerConfig::new(4242)).expect("a joined controller carries");
-        let patch = controller_carry_patch(&carry, CONTROLLER);
+        let patch = controller_carry_patch(&carry, CONTROLLER, 0);
 
         let Some(Tag::Compound(payload)) = tag(&patch, BLOCK_ENTITY_DATA_COMPONENT) else {
             panic!("the drop carries block-entity data: {patch:?}");
@@ -2261,6 +2793,53 @@ mod tests {
             patch.get(&STORED_ENERGY_COMPONENT.into()),
             None,
             "config-only: no stored energy rides along"
+        );
+
+        // Slice 6: a controller holding FE in its demand buffer carries that
+        // FE too, as a device's drop does — otherwise breaking it would
+        // destroy the energy the harness reads back.
+        let charged = controller_carry_patch(&carry, CONTROLLER, 50_000);
+        assert_eq!(
+            tag(&charged, STORED_ENERGY_COMPONENT),
+            Some(Tag::Long(50_000))
+        );
+        let Some(Tag::Compound(payload)) = tag(&charged, BLOCK_ENTITY_DATA_COMPONENT) else {
+            panic!("the charged drop carries block-entity data: {charged:?}");
+        };
+        assert_eq!(tag(&payload, "energy"), Some(Tag::Int(50_000)));
+        assert_eq!(tag(&payload, "network_id"), Some(Tag::Int(4242)));
+    }
+
+    /// Slice 6: rewriting a storage item's held energy preserves the rest of
+    /// its placement payload (network, priority, limit), so charging a
+    /// carried stack in hand does not wipe its configuration.
+    #[test]
+    fn a_rewritten_payload_keeps_its_configuration() {
+        let mut payload = Compound::new();
+        payload.insert("id".into(), Tag::String(HERCULEAN_STORAGE.into()));
+        payload.insert("energy".into(), Tag::Int(5));
+        payload.insert("network_id".into(), Tag::Int(55));
+        payload.insert("priority".into(), Tag::Int(37));
+        payload.insert("limit".into(), Tag::Int(120_000));
+        assert_eq!(payload_energy(&payload), 5);
+        let rewritten = payload_with_energy(&payload, 777);
+        assert_eq!(payload_energy(&rewritten), 777);
+        assert_eq!(
+            rewritten.get(&"network_id".into()).cloned(),
+            Some(Tag::Int(55))
+        );
+        assert_eq!(
+            rewritten.get(&"priority".into()).cloned(),
+            Some(Tag::Int(37))
+        );
+        assert_eq!(
+            rewritten.get(&"limit".into()).cloned(),
+            Some(Tag::Int(120_000))
+        );
+        assert_eq!(
+            payload_energy(&Compound::new()),
+            0,
+            "a plain stack holds nothing"
         );
     }
 }

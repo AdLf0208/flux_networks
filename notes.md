@@ -1499,17 +1499,210 @@ Skills: superpowers/using-superpowers, writing-plans, test-driven-development, s
 Package: `fluxnetworks.hmod`, **155,223 B**, sha256
 `585d6f67682e944435f40f0078b2b49c0235eca6bbc51ad3686e4fd2b6f1c671`.
 
+## Slice 6 — controller wireless charging (the demand buffer, 0.2.7)
+
+**Pin:** Horizon `11cd4438f756aa5ed1fb90802dfde0cf7a9e38be` + horizon-mixins
+`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`, `package_format` 6, `content_api` "0.2".
+**Version 0.2.7.** Class `content`, tier `machines`, licence MIT rank 0, unchanged.
+No publishing in this slice (0.2.6 was just published).
+
+### Gate first (jar semantics + pin surfaces, before any edit)
+
+Evidence: `ports/_shared/evidence/fluxnetworks/wirelesscharging/gate.md`.
+Jar/upstream (`SonarSonic/Flux-Networks` 1.21 @ `ea8b6e0`, clean-room analysis,
+clone deleted after the gate was recorded): the controller is an
+`IFluxPoint` whose handler holds a demand buffer (`mBuffer`, persisted as
+`energy`, initial limit `defaultLimit` 800,000); every 4th cycle it samples
+`mDesired = chargeAllItems(limit, true)` and every 4th cycle (2 ticks
+later) it sends `min(buffer, limit)` into eligible stacks; plugs feed it
+to `mDesired - buffer`. Eligible stacks are those of network-member
+players whose `FluxPlayerData.wirelessNetwork` is the controller's network
+with wireless enabled and a slot-class bit on — **no distance check**
+anywhere. Chargeable means the stack answers the item-energy capability
+and can receive; flux itself registers no item capability (its charging
+targets foreign mods' FE items). Pin surfaces at 11cd443, measured per
+part in the gate: `ItemPlace::PlayerHand`/`PlayerSlot` +
+`capability(&ITEM_ENERGY)` + generic `move_energy`, `server_players()`
+enumeration, `ctl`/`/data get` stack readback — all present. Two parts
+are absent upstream-faithfully and carried as recorded deviations: a
+chargeable stack in a one-mod game (the port declares one, below) and a
+block-exposed controller buffer (upstream's is internal; the pin cycle
+can only feed a capability buffer).
+
+### What changed
+
+| File | Change |
+|---|---|
+| `src/runtime.rs` | `DeviceKind::Controller` (point, never plug; cycle feeds it like a point) and the wireless rules — `WirelessSetting`/`WirelessSlot` eligibility (network + enable + slot bit), `charge_room`, `wireless_demand`, `wireless_phase` (sample/send every 4th tick), `storage_item_buffer` tiers — 7 tests |
+| `src/lib.rs` | controller ticks and queues, declares its 800,000 FE demand buffer, readout gains buffer/wants, break carry adds `stored_energy` + payload `energy` while the buffer holds FE; demand sampling in the level pass (by-hand reads), send in `player_tick_post` through `PlayerSlot` places; `/fluxnetworks wireless <network> <mode>` (level 0, the caller's own setting); storage items declare `ITEM_ENERGY` over their payload energy — 1 glue test (payload rewrite) plus updated readout/carry/command tests |
+| `tools/parse_carry.py`, `tools/e2e.sh` | `energyonly` parse mode; WC1/WC2 phases after CB2 (joined conservation, foreign differential, join flip) |
+| `horizon-mod.toml`, `Cargo.toml` | 0.2.6 -> **0.2.7** |
+
+### Probe findings (recorded, not hidden)
+
+Two failed main legs (`FAIL: the held stack stayed at 0 FE through wireless
+charging`, EXIT:1) and two probe runs (`probe-wireless.log`,
+`probe-wireless2.log`) isolated the dead leg: sampling works (`wants
+800000` read back), the cycle fills the controller buffer, the source
+drains at the send rate — but the held stack never changes. An item write
+through a by-UUID `ItemPlace::PlayerHand` exchange outside an interaction
+context reports success and lands nowhere (rftoolsutility's porter
+measured the same for `PlayerHand.exchange` outside click transactions);
+moving the send into `player_tick_post` with the hand place changed
+nothing (second probe, identical signature). The send leg therefore
+writes through `ItemPlace::PlayerSlot` (selected slot via
+`player.selected_slot` for the main hand, slot -106 for the off hand);
+the third probe (`probe-wireless3.log`) then shows the stack filling
+0 -> 2,000,000 (the basic tier's full capacity) with the source stopping
+at exactly stack + controller residual. One compile slip along the way
+(`selected_slot` returns `usize`) failed one forwarded test leg and an
+early package build from the broken source; both are superseded by the
+final-bytes runs below, and the delivered package is the rebuilt one.
+
+### TDD and ladder
+
+Runtime red first: the new rules failed to compile (missing `Controller`
+kind, wireless types and functions; `red-test.log`, TEST_EXIT:101, 68
+errors), then green. Final bytes: **66 passed** (was 58), clippy
+`-D warnings` clean, `cargo fmt --check` clean (`final-test-clippy.log`).
+Package built twice byte-identical in one local lease and delivered to
+the port root: **164,869 B**, sha256
+`8e47007722b2f276506ae5b04ef2ed3d69a7938e75b1bca2095e2ac2703d4255`, 135
+entries, no packed `Cargo.lock`; `check` and `fits` exit 0 (`11cd443 made
+for`, `check-fits.log`); `verify-sdk-package.py` 1/1 (`verify.log`; its
+tests line reads the older `sdk-test.log`, the 66 count is
+`final-test-clippy.log`). Carry `--check` shows only the 7 known
+loot-table DIFFs (`carry-check.log`). Routing per step: `BUILD_LOCAL`
+unset forwarded first for test/clippy/fmt-check/check/fits; the two
+package builds local because a forwarded build lands in the remote
+`target/` and does not pull the `.hmod` back (measured slice 4); `cargo
+fmt` itself ran as direct local runs (slice-5 precedent: a forwarded fmt
+writes only the remote copy; `fmt-direct.log`, `fmt-direct2.log`), each
+followed by the forwarded `--check`; launcher build and e2e legs local on
+the `~/.cache/horizon-e2e` export. `src/runtime.rs` in the package
+matches the tree (`d7ef99ce...032dfa` both).
+
+### In-game proof (launcher-built game, native-11cd443-1f5b60c242ed)
+
+Evidence `ports/_shared/evidence/fluxnetworks/wirelesscharging/` (copies in
+`ports/_shared/evidence/fluxnetworks-e2e/e2e-wirelesscharging-*.log`): main leg
+**PASS + EXIT:0**, unmodded control **FAIL + EXIT:1**
+(`FAIL: the redstone was not consumed (8 left)`), `SELFTEST=1` **FAIL +
+EXIT:1**. Verbatim WC lines from the PASS leg:
+
+```
+  held stack starts at 0 FE
+  held stack: 0 -> 160000 FE
+  joined: held +200000 FE; sourceJ lost 1000000 FE; settled plugJ+controllerJ 800000 FE
+    sourceJ: Flux Storage at 8,100,20: 15000000/16000000 FE (comparator 14, network 10, limit 120000 FE/t, priority -1000000, t=5450)
+    plugJ: Flux Plug at 9,100,20: 0/800000 FE (comparator 0, network 77, limit 800000 FE/t, priority 0, t=5457)
+    controllerJ: Flux Controller at 11,100,20: 800000/800000 FE (network 77, limit 800000 FE/t, priority 0, wants 0, t=5463)
+  foreign: sourceF 16000000 FE, plugF 0 FE, controllerF 0 FE (after)
+  held stack: 200000 -> 340000 FE
+  flipped: held +200000 FE; sourceF lost 1000000 FE; settled plugF+controllerF 800000 FE
+    controllerJ now: Flux Controller at 11,100,20: 800000/800000 FE (network 77, limit 800000 FE/t, priority 0, wants 0, t=5599)
+WIRELESSCHARGING: holding a basic storage beside a joined controller charged it by whole 20000 FE inserts exactly as sourceJ lost (settled plug/controller buffers counted), the foreign network's source/plug/controller stayed at 16000000/0/0 FE, and flipping the player's wireless join to 78 charged from sourceF instead while controllerJ's buffer stood still
+```
+
+Each WC phase asserts the stack's gain in whole 20,000 FE item
+inserts (the basic item's per-call limit), the source's exact loss minus
+the settled plug+controller buffers, and — WC1 — the foreign network's
+source/plug/controller at exactly 16,000,000/0/0 FE while the player
+stands beside its controller holding the same stack; WC2 asserts
+controllerJ's buffer unchanged after the flip. CB1-CB2, BK1-BK4, the
+recipetypes legs and the transfer legs are green in the same run. The
+SELFTEST leg still flips at the slice-2 stone-base assertion (script
+order), as in slices 3-5; WC1 carries its own flipped expectation behind
+it.
+
+### Coverage (slice 5's charging row, resolved)
+
+| Family | State | Where |
+|---|---|---|
+| joined controller fed by the cycle to sampled demand | **tested** | probe + WC1: `wants 800000`, buffer fills to 800,000, source drains at the send rate |
+| held chargeable stack gains, source loses, exact | **tested** | WC1: +200,000 FE on the stack (payload read back exact), sourceJ -1,000,000 = gain + 800,000 settled |
+| foreign-network controller gains nothing | **tested** | WC1: sourceF/plugF/controllerF at 16,000,000/0/0 FE beside the same player |
+| player join is per-network (flip switches source) | **tested** | WC2: +200,000 from sourceF, controllerJ buffer unchanged |
+| main-hand charging | **tested** | WC1/WC2 held selected basic storage |
+| off-hand charging | **unit-tested path, not observed in game** | same `PlayerSlot` send loop (slot -106); no off-hand leg in the harness |
+| hotbar (excluding selected) / armor / curios classes | **not ported** | bits declared in runtime; no GUI slot toggles (deviation 6) |
+| slice-5 controller row (config-only carry) | **superseded in part** | an empty buffer still carries config-only (CB1/CB2 green unchanged); a charged buffer now also carries its FE (unit-tested patch; no in-game charged-break leg) |
+
+### Deviations
+
+1. **Storage items declare `ITEM_ENERGY`** over their slice-4 payload
+   `energy` (tier capacity, tier transfer per call, both ways), where
+   upstream registers no item capability for any flux item. Without it no
+   held stack answers in a one-mod game and the feature is unprovable
+   there; the send path itself is generic over the capability, so a
+   foreign mod's answering item charges identically in a combined game
+   (the upstream-faithful core).
+2. **The controller declares a block energy buffer** (capacity and limit
+   800,000 FE), where upstream's demand buffer is internal and unbounded.
+   The pin cycle only moves FE through capability buffers, so this is how
+   a plug feeds it; a controller `limit` above 800,000 clamps here.
+3. **The send leg runs in `player_tick_post` through `PlayerSlot`
+   places**, not in the level pass through hand places: measured in game
+   (probe findings above) that hand-place writes outside an interaction
+   context vanish. Demand sampling stays in the level pass (by-UUID
+   reads proved working).
+4. **Cadence phase from the level clock** (`game_time % 4`) instead of a
+   per-handler timer, and the player list is re-read at every sample
+   instead of every 64 cycles. Amounts per send match upstream; the
+   phase offset and eligibility refresh timing differ.
+5. **The wireless setting is a command and an in-memory table** (upstream:
+   a GUI packet writing persisted `FluxPlayerData`, validated against
+   network membership). This port has no membership surface (slice 1
+   deviation 4) and does not persist the setting; a forgotten player
+   charges nothing until they set it again. No alive read either —
+   spectators are skipped, the dead-player case upstream filters is not
+   distinguished.
+6. **Main hand and off hand only.** Upstream's hotbar (excluding the
+   selected slot), armor and curios classes are not ported; the runtime
+   declares their bits. The selected-slot read the hotbar exclusion needs
+   now exists in the pin (`player.selected_slot`, used by the send leg),
+   so this is scope, not a pin gap.
+7. **No proximity rule**, matching upstream (there is none): the harness
+   stands the player beside the controllers, but eligibility is the
+   wireless join alone — a joined player charges from any distance, and
+   the foreign controller beside them gains nothing.
+8. **The controller readout gains FE fields** (`buffer/capacity FE
+   (network ..., wants ...)`), superseding slice 5's deviation 3, and its
+   break carry adds `stored_energy` + payload `energy` only while the
+   buffer holds FE (an empty buffer keeps slice 5's config-only carry, so
+   CB1/CB2 are unchanged).
+
+### Changelog for 0.2.7
+
+> Controller wireless charging: the flux controller is now a ticking
+> point consumer with an 800000 FE demand buffer. Every fourth tick it
+> samples what the main-hand and off-hand stacks of players joined to its
+> network (fluxnetworks wireless) can take, the cycle feeds its buffer to
+> that demand, and every fourth tick it sends into those stacks through
+> the item-energy capability, at most its limit per send. Storage items
+> answer the item-energy capability over their carried energy so they can
+> be charged in hand. A foreign-network controller charges nothing.
+> Package 164869 B, sha256
+> 8e47007722b2f276506ae5b04ef2ed3d69a7938e75b1bca2095e2ac2703d4255,
+> check and fits exit 0, verify-sdk-package 1/1, 66 tests.
+
+Skills: superpowers/using-superpowers, writing-plans, test-driven-development, systematic-debugging, verification-before-completion; BeautifulRust/rust-best-practices, rust-review
+
+Package: `fluxnetworks.hmod`, **164,869 B**, sha256
+`8e47007722b2f276506ae5b04ef2ed3d69a7938e75b1bca2095e2ac2703d4255`.
+
 ## Next slice
 
-Controller wireless charging, gate first: upstream's `FluxControllerHandler`
-is a point-like consumer whose `mDesired` is what chargeable stacks in
-network members' hands can take (`chargeAllItems`), fed by the cycle like a
-point and drained into those stacks on cycle end. It fits the `machines`
-tier (the controller becomes a cycle member with a buffer; no new hook
-family if the pin's item-energy capability can read a held stack). Gate:
-measure the pin's held-stack energy read/capability surface first — absent
--> `blocked(<symbol>)` with 0.2.6 green. In-game assertion if the gate
-opens: a player holding a chargeable stack beside a joined
-plug/source/controller gains the exact FE the source loses over a measured
-tick window (parsed from the stack's energy before/after), with a
-controller on another network as the differential that gains nothing.
+Wireless slot classes: hotbar (excluding the selected slot) and armor,
+completing upstream's `WirelessType` list for this port (curios do not
+exist at this pin). It fits the `machines` tier — the send/sample loops
+already iterate slot classes, and the two reads they need now exist in
+the pin: the selected slot (`player.selected_slot`, already used for the
+main-hand send place) for the hotbar exclusion, and `PlayerSlot` armor
+numbers 100-103 for armor. Gate: measure those two reads per part first —
+absent -> `blocked(<symbol>)` with 0.2.7 green. In-game assertion if the
+gate opens: with mode ENABLE|HOT_BAR only, a chargeable stack in a
+non-selected hotbar slot gains exact FE from the joined source while the
+selected stack gains nothing (the differential upstream's validator
+draws); with mode ENABLE|ARMOR, a chargeable stack in an armor slot
+gains the same way, and the off-hand leg gets its in-game observation.
