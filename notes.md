@@ -1843,14 +1843,180 @@ Skills: superpowers/using-superpowers, writing-plans, test-driven-development, s
 Package: `fluxnetworks.hmod`, **166,803 B**, sha256
 `f84b52b11243635ef235c358cfd7edba991aecc0f35017d86a46f547e19ae6e2`.
 
+## Slice 8 — the per-player wireless setting persists per world (0.2.9)
+
+**Pin:** Horizon `11cd4438f756aa5ed1fb90802dfde0cf7a9e38be` + horizon-mixins
+`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`, `package_format` 6, `content_api` "0.2".
+**Version 0.2.9.** Class `content`, tier `machines`, licence MIT rank 0, unchanged.
+No publishing in this slice (0.2.8 was just published, PR #2080).
+
+### Gate first (upstream fields/load/defaults + pin file surface, before any edit)
+
+Evidence: `ports/_shared/evidence/fluxnetworks/wirelesspersist/gate.md`
+(and `slot-status-start.log`: no flux job, no orphan lease). Upstream
+(`SonarSonic/Flux-Networks` 1.21 @ `ea8b6e0cf708098ab2f02bf5c3d5c1f0ed2a1f5f`,
+shallow clone read this slice, deleted after the gate): `FluxPlayerData`
+holds `superAdmin=false`, `wirelessMode=0`, `wirelessNetwork=-1`
+(`FluxPlayerData.java:19-21`, `FluxConstants.java:10`); it rides a
+serializable NeoForge player attachment (`DataAttachments.java:13-14`,
+NBT keys at `FluxPlayerData.java:71-84`), so it saves with the player
+data in the world save and loads with it; `EventHandler.java:162-167`
+copies itwhole on player clone (death/respawn/dimension); it is set
+only by the client packet `Messages.java:642-675` with membership
+validation this port does not model. Pin surfaces at 11cd443, measured
+per part in the gate: `ServerHost::world_data_files()` +
+`ConfigFiles::read/write` (atomic replace) under
+`<save>/horizon-mod-data/fluxnetworks/` — the solcarrot `foods.tsv`
+route (`ports/solcarrot/src/store.rs`); load at `server_started`, flush
+at `server_stopping`/`WorldCloseFinal` (solcarrot's points); UUID key
+via `player.uuid()` (already the table key). Curios stays
+`blocked(no-curio-surface)` (grep: example strings only, no surface);
+`superAdmin` and membership validation stay unported (slice 1
+deviation 4), outside the wireless minimum.
+
+### What changed
+
+| File | Change |
+|---|---|
+| `src/runtime.rs` | `WIRELESS_STORE_HEADER`, `format_wireless_store` / `parse_wireless_store` (`<32 hex UUID>\t<network>\t<mode>` lines, malformed lines skipped, absent UUID = never-configured) — pure rules, 2 tests |
+| `src/lib.rs` | `wireless.tsv` through `world_data_files()`: `wireless_snapshot` / `replace_wireless_settings` (cap-bounded), `load_wireless_store` / `save_wireless_store`; load in `server_started`, write-through in the wireless command, flush at `server_stopping` and `WorldCloseFinal`/`WorldCloseFailed` (cleared without saving on `WorldOpenFailed`); the wireless table is replaced at load, never merged across saves — 1 glue test |
+| `tools/e2e.sh` | WP1-WP3 phases after WS3: join + fill with the store line parsed in game, relaunch with no wireless command re-issued, fresh-world never-configured leg |
+| `horizon-mod.toml`, `Cargo.toml` | 0.2.8 -> **0.2.9** (description now names the persisted setting) |
+
+### TDD and ladder
+
+Runtime red first: the store rules failed to compile (6 errors,
+`red-test.log`, TEST_EXIT:101, forwarded), then green. Glue red the
+same way (`glue-red.log`, TEST_EXIT:101: missing `wireless_snapshot` /
+`replace_wireless_settings`), then green. Final bytes: **72 passed**
+(was 69), clippy `-D warnings` clean (forwarded,
+`final-test-clippy.log`; one clippy fix in the new test,
+`get().is_none()` -> `contains_key`, re-run green). Fmt: the forwarded
+`cargo fmt --check` failed (`fmt-check-forwarded.log`, FMT_EXIT:1), so
+`cargo fmt` ran as one direct local run (slices 5-7 precedent,
+`fmt-direct.log`), then the forwarded `--check` passed (FMT_EXIT:0,
+`fmt-check-forwarded2.log`); test+clippy re-ran forwarded on the
+formatted bytes. Package built twice byte-identical in one local
+lease and delivered to the port root: **170,646 B**, sha256
+`fc39f02c96a4ff91a1bcf4be28e58e0e88cdc3704e86b40a95814333c9c5da00`,
+135 entries, no packed `Cargo.lock`; `check` exit 0 and `fits` against
+the pin build exit 0 (`11cd443 made for`, `check-fits-forwarded.log`).
+`verify-sdk-package.py` 1/1 (`verify.log`; its tests line reads the
+older `sdk-test.log`, the 72 count is `final-test-clippy.log`). Carry
+`--check` shows only the 7 known loot DIFFs (`carry-check.log`).
+`src/runtime.rs` in the package is byte-identical to the tree
+(`286366384ed6...` both, verify above). Routing per step:
+`BUILD_LOCAL` unset forwarded first for test/clippy/fmt-check/
+check/fits; the two package builds local because a forwarded build
+lands in the remote `target/` and does not pull the `.hmod` back
+(measured slice 4); e2e legs local (`BUILD_LOCAL=1`) on the launcher
+export (`~/.cache/horizon-e2e`, native-11cd443-dfd3053a9b30); check/
+fits ran with
+`HORIZON_SDK_BASE=/home/adlf/Desktop/all_the_mods_10_rust_rewrite/ports/_shared/sdk/11cd443/channel`
+exported.
+
+### In-game proof (launcher-built game, native-11cd443-dfd3053a9b30)
+
+Evidence `ports/_shared/evidence/fluxnetworks/wirelesspersist/`
+(copies in `ports/_shared/evidence/fluxnetworks-e2e/e2e-wirelesspersist-*.log`):
+main leg **PASS + EXIT:0** on the first run, unmodded control
+**FAIL + EXIT:1** (`the redstone was not consumed (8 left)`),
+`SELFTEST=1` **FAIL + EXIT:1**. Verbatim WP lines:
+
+```
+  store file /home/adlf/.cache/horizon-e2e/scratch/fluxnetworks-home.GqP28F/saves/FluxNetworksE2E/horizon-mod-data/fluxnetworks/wireless.tsv:
+# fluxnetworks wireless v1
+4e8ed9fc768038cc8e51473506037c0d	77	3
+  store line: uuid=4e8ed9fc768038cc8e51473506037c0d network=77 mode=3
+  JOINED PERSISTED: held +2000000 FE (to full); sourceJ lost 1220000 FE; settled plugJ+controllerJ delta -780000 FE
+  RELAUNCHED CHARGED: held +2000000 FE (0 -> full, no wireless command issued); sourceJ lost 2000000 FE; settled plugJ+controllerJ delta 0 FE
+  NEVER-CONFIGURED: held 0 -> 0 FE; sourceJ 16000000 -> 16000000 FE; plugJ 0 -> 0 FE; controllerJ 0 -> 0 FE
+```
+
+WP1 joins ENABLE|MAIN_HAND (mode 3) to 77 and fills a fresh held basic
+to its full 2,000,000 FE: sourceJ's loss (1,220,000) equals the gain
+plus the settled plug/controller delta (-780,000 — the buffers drained
+into the fill), and the store file read back in game holds exactly one
+line, parsed to this player's UUID (32 hex), network 77, mode 3.
+WP2 quits and relaunches the same world issuing **no** wireless
+command (chat asserted free of any wireless answer): a fresh held
+basic fills to full again, sourceJ losing exactly 2,000,000 with
+settled delta 0 — the loaded setting, keyed by the same UUID, charged
+it. WP3 launches a fresh world beside the same joined rig: the held
+basic gains exactly 0, sourceJ/plugJ/controllerJ do not move, and no
+store file exists in that save. WC1/WC2, WS1-WS3, CB1-CB2, BK1-BK4,
+the recipetypes legs and the transfer legs are green in the same run
+(`joined: held +200000 FE; sourceJ lost 1000000 FE; settled
+plugJ+controllerJ 800000 FE`, transfer `source: -720000 FE in
+6 ticks`). The SELFTEST leg flips at the slice-2 stone-base assertion
+(script order), as in slices 3-7; WP2 carries its own
+inverted-forgotten flip behind it.
+
+### Coverage (slice 6 deviation 5 + slice 7 deviation 4, resolved)
+
+| Family | State | Where |
+|---|---|---|
+| wireless setting persists across relaunch | **tested** | WP1 join/wireless.tsv parsed `77/3` + fill exact; WP2 relaunch, no wireless command, fresh stack fills exact, sourceJ -2,000,000 |
+| never-configured profile gains 0 | **tested** | WP3 fresh world: held 0 -> 0 parsed, rig static at 16,000,000/0/0, no store file |
+| store format rules (round-trip, malformed, absent) | **unit-tested** | `wireless_settings_round_trip_through_the_store_text`, `a_malformed_store_line_is_skipped_not_fatal`, glue replace/snapshot round-trip (72 tests) |
+| curios slots | `blocked(no-curio-surface)` | unchanged row; gate grep this slice (example strings only) |
+| superAdmin / membership validation | **not ported** | unchanged slice-1 deviation 4 security model; the command stays self-service with no membership check |
+
+### Deviations
+
+1. **Write-through on every command, plus close flushes.** Upstream's
+   attachment saves with the player data; this port writes
+   `wireless.tsv` in the wireless command itself and re-flushes at
+   `server_stopping`/`WorldCloseFinal`. The file is therefore readable
+   in game immediately (WP1's readback), and `wc_freeze`'s `-1 0`
+   writes a default line exactly as upstream's packet would store the
+   same fields.
+2. **The table is replaced at load, never merged across saves.** A
+   setting belongs to the save that wrote it, as upstream's attachment
+   belongs to that save's player data; WP3's fresh world is the same
+   player UUID with no line in its save, hence never-configured there.
+3. **`ctl state` exposes no player UUID at this pin** (its player
+   object has no uuid field; measured in WP1's log), so the store
+   line's UUID is proven by shape (single line, 32 hex, network/mode
+   exact) plus the functional proof — the relaunched game charged
+   under the loaded key with no command re-issued. No
+   `blocked(<symbol>)`: the key equality is observed behaviour, not a
+   guessed field.
+4. Curios remain `blocked(no-curio-surface)`; `superAdmin` and network
+   membership remain unported with the security model.
+
+### Changelog for 0.2.9
+
+> The per-player wireless setting now persists: the network and mode
+> bits a player sets are written to a per-world store file keyed by
+> player UUID, loaded when the world opens and flushed on close, so a
+> joined player keeps charging after a relaunch with no command
+> re-issued, while a profile that never set a mode gains nothing.
+> Proven in game: the store line reads back parsed (UUID, network 77,
+> mode 3), a relaunched world charges a fresh held stack to full with
+> exact source conservation and no wireless command, and a fresh
+> world's never-configured profile gains exactly 0. Package 170646 B,
+> sha256 fc39f02c96a4ff91a1bcf4be28e58e0e88cdc3704e86b40a95814333c9c5da00,
+> check and fits (pin) exit 0, verify-sdk-package 1/1, 72 tests.
+
+Skills: superpowers/using-superpowers, writing-plans, test-driven-development, systematic-debugging, verification-before-completion; BeautifulRust/rust-best-practices
+
+Package: `fluxnetworks.hmod`, **170,646 B**, sha256
+`fc39f02c96a4ff91a1bcf4be28e58e0e88cdc3704e86b40a95814333c9c5da00`.
+
 ## Next slice
 
-Persist the per-player wireless setting (`FluxPlayerData` parity): today
-`/fluxnetworks wireless` writes an in-memory table that a relaunch
-forgets (slice 6 deviation 5). Gate first on a world-file surface at the
-pin (the solcarrot foods.tsv precedent: a per-world file keyed by player
-UUID, loaded at world lifecycle, is the shape to measure). In-game
-assertion: join wireless to a network in mode ENABLE|MAIN_HAND, confirm
-a held stack charges, relaunch the same world, and the held stack
-charges again with no wireless command re-issued — while a second
-player profile that never set a mode gains exactly 0.
+Port the block blacklist (slice 1 gap 8): upstream refuses a
+configurable list of blocks (default
+`actuallyadditions:block_phantom_energyface`) as outside energy
+blocks, and this port has no config surface, so every FE block beside
+a plug or point is drained or filled. Gate first on a config-file
+surface at the pin (the solcarrot config precedent measured alongside
+its store; `world_data_files` itself is now proven in this port) and
+cite upstream's blacklist semantics from the jar (field, default,
+where the refusal applies). It fits the `machines` tier: no new hook
+class, just a refusal set in the existing neighbour scan. In-game
+assertion: with a vanilla block id (for example `minecraft:stone`)
+on the blacklist, a plug beside it gains exactly 0 while the control
+plug beside an unlisted block drains at the measured rate — parsed
+through `/fluxnetworks info` on both sides.

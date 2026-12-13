@@ -1088,4 +1088,155 @@ if [ "$SELFTEST" = 1 ]; then
 fi
 echo "WIRELESSSLOTS: ENABLE|HOT_BAR charged the non-selected hotbar stack by whole 20000 FE inserts while the selected stack gained exactly 0, ENABLE|ARMOR charged the armor-head stack while both hotbar stacks stood still, and ENABLE|OFF_HAND charged the off-hand stack (its first in-game observation), each gain exactly sourceJ's loss minus the settled plug/controller delta"
 
-echo "PASS: redstone between bedrock or a flux block and obsidian becomes flux dust on a left-click (a stone base is refused, an empty press does nothing, 576 redstone gives 512 dust and leaves a stack), all seven carried shaped recipes craft with their declared id and count and consume their ingredients (two wrong patterns stay empty), the two storage upgrades and six config wipes craft with their declared ids and counts and consume their ingredients (four wrong patterns stay empty), an unlinked network moved nothing; joined, the plug drained the source at 120,000 FE/t, the network carried it two blocks to the point, the point filled the receiver, FE was conserved, a point on another network carried nothing, a full receiver refused more, breaking a device keeps its energy/settings (loaded 1234567 FE on network 4242 restored exactly, empty plain, wipe kept energy, upgrade summed six carried basics, and a joined controller kept network 4242 config-only through break and place), a player holding a chargeable stack beside a joined controller gained whole item inserts exactly as the source lost them while a foreign-network controller beside them gained nothing, and wireless slot classes charged the non-selected hotbar, armor and off-hand stacks exactly while the selected stack gained nothing under HOT_BAR only"
+# ---- slice 8: the wireless setting persists per world --------------------------
+# Upstream's setting rides the player's saved attachment
+# (`FluxPlayerData.wirelessNetwork`/`wirelessMode`); here it rides
+# <save>/horizon-mod-data/fluxnetworks/wireless.tsv, loaded at
+# server_started and written on every wireless command.
+#   WP1 joins ENABLE|MAIN_HAND (mode 3) to network 77: a fresh held basic
+#       fills to its 2,000,000 FE capacity (flow then stops on its own, so
+#       the settled buffers are exact), and the store file holds exactly
+#       one line — this player's UUID, network 77, mode 3 — read back while
+#       the game is still running.
+#   WP2 quits and relaunches the SAME world and issues NO wireless
+#       command: the loaded setting charges a fresh held basic to full
+#       again, with sourceJ's loss exact. The full stack WP1 left in hand
+#       keeps the flow stopped across the relaunch snapshot, so both
+#       snapshots are static reads.
+#   WP3 launches a FRESH world (that save's profile never configured a
+#       mode: no store file) beside the same joined rig: the held stack
+#       gains exactly 0 and sourceJ does not move.
+
+wp_holds_fresh() { # a fresh basic in hotbar.0, selected (wp_holds in WC1's shape)
+    ctrl command "clear @s fluxnetworks:basic_flux_storage" >/dev/null
+    ctrl wait 6 >/dev/null
+    ctrl command "item replace entity @s hotbar.0 with fluxnetworks:basic_flux_storage 1" >/dev/null
+    ctrl wait 6 >/dev/null
+    ctrl select 1 >/dev/null
+    ctrl wait 4 >/dev/null
+    [ "$(ctrl inventory | jq -r '.held.item // empty')" = "fluxnetworks:basic_flux_storage" ] \
+        || fail "the basic storage is not held before WP: $(ctrl inventory | jq -c '{held}')"
+}
+wp_poll_full() { # wait until the held stack holds its full 2,000,000 FE (echoes it)
+    local tries=0 now=0
+    while [ "$tries" -lt 100 ]; do
+        ctrl wait 20 >/dev/null
+        now=$(wc_stack_energy)
+        if [ "$now" -eq 2000000 ]; then echo "$now"; return; fi
+        tries=$((tries + 1))
+    done
+    fail "the held stack never filled (last $now FE): the wireless setting did not charge it"
+}
+wp_store_path() { echo "$SCRATCH/saves/$WORLD/horizon-mod-data/fluxnetworks/wireless.tsv"; }
+wp_check_store() { # EXPECTED_NETWORK EXPECTED_MODE: the file holds exactly this player's line
+    local want_net=$1 want_mode=$2 file
+    file=$(wp_store_path)
+    [ -s "$file" ] || fail "no wireless store file at $file: $(find "$SCRATCH/saves" -name wireless.tsv 2>/dev/null)"
+    echo "  store file $file:"
+    cat "$file"
+    [ "$(head -1 "$file")" = "# fluxnetworks wireless v1" ] \
+        || fail "the store header is '$(head -1 "$file")'"
+    [ "$(awk '!/^#/ {n++} END {print n+0}' "$file")" = 1 ] \
+        || fail "the store does not hold exactly one setting: $(cat "$file")"
+    wp_uuid=$(awk -F'\t' '!/^#/ {print $1}' "$file")
+    wp_net=$(awk -F'\t' '!/^#/ {print $2}' "$file")
+    wp_mode=$(awk -F'\t' '!/^#/ {print $3}' "$file")
+    echo "  store line: uuid=$wp_uuid network=$wp_net mode=$wp_mode"
+    case "$wp_uuid" in
+        *[!0-9a-f]*|"") fail "the store uuid '$wp_uuid' is not 32 lowercase hex digits" ;;
+    esac
+    [ ${#wp_uuid} -eq 32 ] || fail "the store uuid '$wp_uuid' is not 32 hex digits"
+    [ "$wp_net" = "$want_net" ] || fail "the store network is $wp_net, expected $want_net"
+    [ "$wp_mode" = "$want_mode" ] || fail "the store mode is $wp_mode, expected $want_mode"
+    wp_state_uuid=$(ctrl state | jq -r '.player.uuid // empty')
+    echo "  ctl state player keys: $(ctrl state | jq -c '.player | keys') (uuid: ${wp_state_uuid:-none exposed})"
+    if [ -n "$wp_state_uuid" ]; then
+        wp_norm=$(printf '%s' "$wp_state_uuid" | tr -d '-' | tr 'A-F' 'a-f')
+        [ "$wp_norm" = "$wp_uuid" ] \
+            || fail "the store uuid $wp_uuid is not the player's uuid $wp_state_uuid"
+    fi
+}
+
+echo "== WP1: join ENABLE|MAIN_HAND to 77 — the held stack fills exact and the store file holds this player's line =="
+ctrl tp 12.5 100 20.5 >/dev/null
+ctrl wait 10 >/dev/null
+ws_devices wp1_before
+wp_holds_fresh
+wp_from=$(wc_stack_energy)
+echo "  fresh held stack reads $wp_from FE right after placing"
+[ $((wp_from % 20000)) -eq 0 ] || fail "the fresh held stack reads $wp_from FE, not whole 20000 FE inserts"
+say "fluxnetworks wireless 77 3"
+ctrl wait 10 >/dev/null
+ctrl messages 12 | jq -r '.chat[]' | grep -qx "Wireless charging set to network 77 mode 3." \
+    || fail "the WP1 wireless command did not answer: $(ctrl messages 12 | jq -c .chat)"
+wp_check_store 77 3
+wp_full=$(wp_poll_full)
+ctrl wait 40 >/dev/null
+ws_devices wp1_after
+wp1_gain=$((wp_full - 0))
+wp1_lost=$((wp1_before_src - wp1_after_src))
+wp1_settled_delta=$(( (wp1_after_plug + wp1_after_ctrl) - (wp1_before_plug + wp1_before_ctrl) ))
+echo "  JOINED PERSISTED: held +$wp1_gain FE (to full); sourceJ lost $wp1_lost FE; settled plugJ+controllerJ delta $wp1_settled_delta FE"
+[ "$wp1_lost" -eq $((wp1_gain + wp1_settled_delta)) ] \
+    || fail "sourceJ lost $wp1_lost FE but the held stack gained $wp1_gain FE and the settled delta was $wp1_settled_delta FE"
+
+echo "== WP2: relaunch the same world, NO wireless command — the loaded setting charges the fresh held stack to full again =="
+ctrl quit >/dev/null 2>&1 || true
+sleep 2
+echo "  relaunched world $WORLD; issuing no wireless command from here"
+launch
+ctrl tp 12.5 100 20.5 >/dev/null
+ctrl wait 10 >/dev/null
+ctrl messages 20 | jq -e '[.chat[] | select(test("Wireless charging set"))] | length == 0' >/dev/null \
+    || fail "a wireless command answer is already in chat after relaunch: $(ctrl messages 20 | jq -c .chat)"
+ws_devices wp2_before
+wp_holds_fresh
+wp_from=$(wc_stack_energy)
+echo "  fresh held stack reads $wp_from FE right after placing (gains before this read are whole inserts already counted in the full 2000000)"
+[ $((wp_from % 20000)) -eq 0 ] || fail "the fresh held stack reads $wp_from FE, not whole 20000 FE inserts"
+wp_full=$(wp_poll_full)
+ctrl wait 40 >/dev/null
+ws_devices wp2_after
+wp2_gain=2000000
+wp2_lost=$((wp2_before_src - wp2_after_src))
+wp2_settled_delta=$(( (wp2_after_plug + wp2_after_ctrl) - (wp2_before_plug + wp2_before_ctrl) ))
+echo "  RELAUNCHED CHARGED: held +$wp2_gain FE (0 -> full, no wireless command issued); sourceJ lost $wp2_lost FE; settled plugJ+controllerJ delta $wp2_settled_delta FE"
+[ "$wp2_lost" -eq $((wp2_gain + wp2_settled_delta)) ] \
+    || fail "sourceJ lost $wp2_lost FE but the held stack gained $wp2_gain FE and the settled delta was $wp2_settled_delta FE"
+if [ "$SELFTEST" = 1 ]; then
+    echo "  SELFTEST: expecting the setting to be forgotten after relaunch (this must fail)"
+    [ "$wp2_gain" = 0 ] || fail "SELFTEST inverted-forgotten: the held stack gained $wp2_gain FE after relaunch with no wireless command, as it should"
+fi
+wp_check_store 77 3
+
+echo "== WP3: a fresh world (never-configured profile) beside the same rig gains exactly 0 =="
+ctrl quit >/dev/null 2>&1 || true
+sleep 2
+WORLD=FluxNetworksWPFresh
+launch "$WORLD"
+arena
+place 8 100 20 fluxnetworks:herculean_flux_storage
+place 9 100 20 fluxnetworks:flux_plug
+place 11 100 20 fluxnetworks:flux_controller
+join_network 8 100 20 10
+join_network 9 100 20 77
+join_network 11 100 20 77
+set_energy 8 100 20 16000000
+ctrl tp 12.5 100 20.5 >/dev/null
+ws_devices wp3_before
+wp_holds_fresh
+wp_from=$(wc_stack_energy)
+[ "$wp_from" = 0 ] || fail "the fresh held basic in the fresh world already holds $wp_from FE"
+ctrl wait 80 >/dev/null
+wp_after=$(wc_stack_energy)
+ws_devices wp3_after
+echo "  NEVER-CONFIGURED: held $wp_from -> $wp_after FE; sourceJ $wp3_before_src -> $wp3_after_src FE; plugJ $wp3_before_plug -> $wp3_after_plug FE; controllerJ $wp3_before_ctrl -> $wp3_after_ctrl FE"
+[ "$wp_after" = 0 ] || fail "the never-configured held stack gained $wp_after FE"
+[ "$wp3_after_src" = "$wp3_before_src" ] || fail "sourceJ moved in the never-configured world: $wp3_before_src -> $wp3_after_src FE"
+[ "$wp3_after_plug" = "$wp3_before_plug" ] || fail "plugJ moved in the never-configured world"
+[ "$wp3_after_ctrl" = "$wp3_before_ctrl" ] || fail "controllerJ moved in the never-configured world"
+wp_fresh_file=$(wp_store_path)
+[ ! -e "$wp_fresh_file" ] || fail "the fresh world has a store file that a never-configured profile never wrote: $(cat "$wp_fresh_file")"
+echo "WIRELESSPERSIST: joined ENABLE|MAIN_HAND with the store holding exactly this player's 77/3 line, relaunching the same world charged a fresh held stack to full again with no wireless command issued and sourceJ's loss exact, and a fresh world's never-configured profile gained exactly 0 with no store file written"
+
+echo "PASS: redstone between bedrock or a flux block and obsidian becomes flux dust on a left-click (a stone base is refused, an empty press does nothing, 576 redstone gives 512 dust and leaves a stack), all seven carried shaped recipes craft with their declared id and count and consume their ingredients (two wrong patterns stay empty), the two storage upgrades and six config wipes craft with their declared ids and counts and consume their ingredients (four wrong patterns stay empty), an unlinked network moved nothing; joined, the plug drained the source at 120,000 FE/t, the network carried it two blocks to the point, the point filled the receiver, FE was conserved, a point on another network carried nothing, a full receiver refused more, breaking a device keeps its energy/settings (loaded 1234567 FE on network 4242 restored exactly, empty plain, wipe kept energy, upgrade summed six carried basics, and a joined controller kept network 4242 config-only through break and place), a player holding a chargeable stack beside a joined controller gained whole item inserts exactly as the source lost them while a foreign-network controller beside them gained nothing, and wireless slot classes charged the non-selected hotbar, armor and off-hand stacks exactly while the selected stack gained nothing under HOT_BAR only, and the wireless setting persisted per world (store line parsed exact, relaunch charged again with no wireless command re-issued, a never-configured fresh-world profile gained exactly 0)"

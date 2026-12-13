@@ -731,6 +731,64 @@ impl WirelessSetting {
     }
 }
 
+/// The persisted wireless store's header line (slice 8): the file's first
+/// line, marking the format version for a future migration.
+pub const WIRELESS_STORE_HEADER: &str = "# fluxnetworks wireless v1";
+
+/// Format the persisted wireless settings: the header, then one
+/// `<32 hex UUID>\t<network>\t<mode>` line per player, in UUID order
+/// (upstream persists the same two fields per player in `FluxPlayerData`;
+/// the attachment rides the player file, this file rides the save). The
+/// glue carries the bytes through the host's per-world file service.
+#[must_use]
+pub fn format_wireless_store(
+    settings: &std::collections::BTreeMap<u128, WirelessSetting>,
+) -> String {
+    let mut out = String::from(WIRELESS_STORE_HEADER);
+    out.push('\n');
+    for (uuid, setting) in settings {
+        out.push_str(&format!(
+            "{uuid:032x}\t{}\t{}\n",
+            setting.network, setting.mode
+        ));
+    }
+    out
+}
+
+/// Parse the persisted wireless settings, skipping malformed lines
+/// instead of losing the rest (a header-only or empty file is an empty
+/// table). A player with no line is absent — the never-configured case,
+/// whose lookup falls back to [`WirelessSetting::default`]. A repeated
+/// UUID's last well-formed line wins.
+#[must_use]
+pub fn parse_wireless_store(text: &str) -> std::collections::BTreeMap<u128, WirelessSetting> {
+    let mut settings = std::collections::BTreeMap::new();
+    for raw in text.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let mut fields = line.split('\t');
+        let (Some(uuid), Some(network), Some(mode), None) =
+            (fields.next(), fields.next(), fields.next(), fields.next())
+        else {
+            continue;
+        };
+        let uuid = uuid.trim();
+        if !(uuid.len() == 32 && uuid.bytes().all(|b| b.is_ascii_hexdigit())) {
+            continue;
+        }
+        let Ok(uuid) = u128::from_str_radix(uuid, 16) else {
+            continue;
+        };
+        let (Ok(network), Ok(mode)) = (network.trim().parse(), mode.trim().parse()) else {
+            continue;
+        };
+        settings.insert(uuid, WirelessSetting { network, mode });
+    }
+    settings
+}
+
 /// The stacks `setting` lets a controller on `controller_network` charge
 /// for one player, in upstream handler order (main, off, hotbar, armor):
 /// the selected hotbar slot drops out of the hotbar class, and a selected
@@ -1677,6 +1735,92 @@ mod tests {
         assert_eq!(wireless_phase(6), WirelessPhase::Sample);
         assert_eq!(wireless_phase(-2), WirelessPhase::Sample);
         assert_eq!(wireless_phase(-1), WirelessPhase::Idle);
+    }
+
+    /// Slice 8: the persisted wireless settings round-trip by player UUID —
+    /// one line per player, `<32 hex UUID>\t<network>\t<mode>`, under a
+    /// header, exactly the bytes the per-world file carries across a
+    /// relaunch.
+    #[test]
+    fn wireless_settings_round_trip_through_the_store_text() {
+        use std::collections::BTreeMap;
+        let mut settings = BTreeMap::new();
+        settings.insert(
+            0x0123_4567_89ab_cdef_0123_4567_89ab_cdef_u128,
+            WirelessSetting {
+                network: 77,
+                mode: WIRELESS_ENABLE | WIRELESS_MAIN_HAND,
+            },
+        );
+        settings.insert(
+            0xffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_u128,
+            WirelessSetting {
+                network: 78,
+                mode: WIRELESS_ENABLE | WIRELESS_HOT_BAR | WIRELESS_ARMOR,
+            },
+        );
+        let text = format_wireless_store(&settings);
+        assert_eq!(
+            text,
+            concat!(
+                "# fluxnetworks wireless v1\n",
+                "0123456789abcdef0123456789abcdef\t77\t3\n",
+                "ffffffffffffffffffffffffffffffff\t78\t25\n",
+            )
+        );
+        assert_eq!(parse_wireless_store(&text), settings);
+        assert_eq!(
+            parse_wireless_store(WIRELESS_STORE_HEADER),
+            BTreeMap::new(),
+            "a header alone is an empty table, not an error"
+        );
+        assert_eq!(parse_wireless_store(""), BTreeMap::new());
+    }
+
+    /// Slice 8: a corrupt line never loses the rest of the file, and a
+    /// player with no line is simply absent (the never-configured case:
+    /// the lookup falls back to the default, which charges nothing).
+    #[test]
+    fn a_malformed_store_line_is_skipped_not_fatal() {
+        use std::collections::BTreeMap;
+        let text = concat!(
+            "# fluxnetworks wireless v1\n",
+            "not-a-uuid\t77\t3\n",
+            "0123456789abcdef0123456789abcdef\t77\t3\n",
+            "0123456789abcdef0123456789abcdef\tnot-a-network\t3\n",
+            "0123456789abcdef0123456789abcdef\t78\n",
+            "\n",
+            "ffffffffffffffffffffffffffffffff\t-1\t0\n",
+        );
+        let parsed = parse_wireless_store(text);
+        let mut want = BTreeMap::new();
+        want.insert(
+            0x0123_4567_89ab_cdef_0123_4567_89ab_cdef_u128,
+            WirelessSetting {
+                network: 77,
+                mode: 3,
+            },
+        );
+        want.insert(
+            0xffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_u128,
+            WirelessSetting {
+                network: INVALID_NETWORK,
+                mode: 0,
+            },
+        );
+        assert_eq!(
+            parsed, want,
+            "only the two well-formed lines survive; the last duplicate \
+             would win but the well-formed line is the first here"
+        );
+        assert!(
+            !parsed.contains_key(&0x1111_1111_1111_1111_1111_1111_1111_1111_u128),
+            "a never-configured player has no stored line"
+        );
+        assert!(
+            !WirelessSetting::default().charges(77, WirelessSlot::MainHand),
+            "the absent lookup's default charges nothing"
+        );
     }
 
     /// Slice 7: HOT_BAR alone charges hotbar slots other than the selected

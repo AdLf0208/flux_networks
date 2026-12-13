@@ -23,19 +23,21 @@
 
 pub mod runtime;
 
+use std::collections::BTreeMap;
 use std::sync::{Mutex, OnceLock};
 
 use mod_api::{
     self, BlockDropsEvent, BlockEntityEvent, BlockEntityPart, BlockEntityTickEvent,
     BlockEntityTickReply, BlockEntityTicksEvent, BlockKey, BlockPart, BlockState, BlockUpdateFlags,
     Command, CommandArgumentValue, CommandInvocation, ComponentId, ComponentTypesEvent, Compound,
-    CraftingGrid, CraftingRecipeCodec, CraftingRecipeKind, Direction, ENERGY, EnergyHandler, Flow,
-    GameMode, Hand, Hooks, Host, HostBlockStates, HostSide, HostTransaction, ITEM_ENERGY,
-    Identifier, ItemComponentHandler, ItemKey, ItemPlace, ItemStack, LeftClickBlockEvent,
-    LevelHost, LevelRef, LevelSide, LevelTickPostEvent, ModEnergyBuffer, ParticleKey,
-    ParticleOptions, PlayerTickPostEvent, RandomSource, RegisterCommandsEvent, Registrar,
-    RegistrationContext, RunModCommandEvent, ServerHost, SoundSource, Tag, TagsUpdatedEvent, Text,
-    Transaction, WorldLifecycleEvent, move_energy,
+    ConfigPath, CraftingGrid, CraftingRecipeCodec, CraftingRecipeKind, Direction, ENERGY,
+    EnergyHandler, Flow, GameMode, Hand, Hooks, Host, HostBlockStates, HostSide, HostTransaction,
+    ITEM_ENERGY, Identifier, ItemComponentHandler, ItemKey, ItemPlace, ItemStack,
+    LeftClickBlockEvent, LevelHost, LevelRef, LevelSide, LevelTickPostEvent, ModEnergyBuffer,
+    ParticleKey, ParticleOptions, PlayerTickPostEvent, RandomSource, RegisterCommandsEvent,
+    Registrar, RegistrationContext, RunModCommandEvent, ServerHost, ServerStartedEvent,
+    ServerStoppingEvent, SoundSource, Tag, TagsUpdatedEvent, Text, Transaction,
+    WorldLifecycleEvent, WorldPhase, move_energy,
 };
 
 use crate::runtime::{
@@ -44,9 +46,9 @@ use crate::runtime::{
     HERCULEAN_CAPACITY, HERCULEAN_TRANSFER, INVALID_NETWORK, PRI_GAIN_MAX, PatternCell,
     StorageUpgrade, WirelessPhase, WirelessSetting, WirelessSlot, carried_controller,
     carried_device, charge_room, clamp_priority, clamp_stored_energy, comparator_strength,
-    created_dust, creation_particles, gap_after, plan_cycle, plug_pull, point_push, pull_cap,
-    storage_config_source, storage_item_buffer, summed_energy, wipe_preserves_energy,
-    wireless_demand, wireless_phase, wireless_player_slots,
+    created_dust, creation_particles, format_wireless_store, gap_after, parse_wireless_store,
+    plan_cycle, plug_pull, point_push, pull_cap, storage_config_source, storage_item_buffer,
+    summed_energy, wipe_preserves_energy, wireless_demand, wireless_phase, wireless_player_slots,
 };
 
 /// The five devices (`RegistryBlocks` in the jar): a plug, a point and the three storages.
@@ -1177,9 +1179,17 @@ fn set_limiter(level: LevelRef, network: i32, value: i32) {
 
 /// Per-player wireless settings (`FluxPlayerData`'s stand-in): what network
 /// a player draws from and which slot classes are on, keyed by player UUID.
-/// In-memory only (upstream persists it) and FIFO-bounded like the limiter:
-/// a forgotten player simply charges nothing until they set it again.
+/// Persisted per world since slice 8 (below), and FIFO-bounded like the
+/// limiter: a forgotten player simply charges nothing until they set it
+/// again.
 const WIRELESS_CAP: usize = 256;
+
+/// The persisted settings' file inside the save's mod-data folder
+/// (`<save>/horizon-mod-data/fluxnetworks/wireless.tsv`, the host's
+/// per-world file service — solcarrot's `foods.tsv` route). Upstream
+/// rides the player attachment instead; the bytes and lifetime match:
+/// keyed by UUID, loaded when the world opens, written on every change.
+const WIRELESS_STORE_FILE: &str = "wireless.tsv";
 
 static WIRELESS_SETTINGS: Mutex<Vec<(u128, WirelessSetting)>> = Mutex::new(Vec::new());
 
@@ -1204,6 +1214,55 @@ fn set_wireless(player: u128, setting: WirelessSetting) {
         settings.remove(0);
     }
     settings.push((player, setting));
+}
+
+/// The whole wireless table as a UUID-ordered map, for the store file.
+fn wireless_snapshot() -> BTreeMap<u128, WirelessSetting> {
+    WIRELESS_SETTINGS
+        .lock()
+        .expect("the wireless lock is held for one snapshot")
+        .iter()
+        .copied()
+        .collect()
+}
+
+/// Replace the wireless table with a loaded store's settings (UUID order),
+/// dropping the oldest beyond the cap exactly as live writes evict.
+fn replace_wireless_settings(settings: BTreeMap<u128, WirelessSetting>) {
+    let mut table = WIRELESS_SETTINGS
+        .lock()
+        .expect("the wireless lock is held for one replace");
+    table.clear();
+    table.extend(settings);
+    while table.len() > WIRELESS_CAP {
+        table.remove(0);
+    }
+}
+
+/// Load this world's persisted wireless settings. A missing, unreadable
+/// or malformed file is an empty table, never a failed world open
+/// (solcarrot's store rule).
+fn load_wireless_store(host: &dyn ServerHost) -> BTreeMap<u128, WirelessSetting> {
+    let Ok(path) = ConfigPath::new(WIRELESS_STORE_FILE) else {
+        return BTreeMap::new();
+    };
+    match host.world_data_files().read(&path) {
+        Ok(bytes) => parse_wireless_store(&String::from_utf8_lossy(&bytes)),
+        Err(_) => BTreeMap::new(),
+    }
+}
+
+/// Write the wireless table to this world's store file, replacing its
+/// bytes at once. A refused write (no world open any more) keeps the
+/// in-memory table; the next flush retries (solcarrot's store rule).
+fn save_wireless_store(host: &dyn ServerHost) {
+    let Ok(path) = ConfigPath::new(WIRELESS_STORE_FILE) else {
+        return;
+    };
+    let _ = host.world_data_files().write(
+        &path,
+        format_wireless_store(&wireless_snapshot()).as_bytes(),
+    );
 }
 
 /// A controller's last sampled wireless demand (`mDesired`), held between
@@ -1442,6 +1501,10 @@ impl Hooks for Mod {
                     return Flow::Cancel;
                 };
                 set_wireless(player.uuid(), WirelessSetting { network, mode });
+                // Persist at once (slice 8): the setting must survive a
+                // relaunch no command re-issues, as upstream's attachment
+                // survives with the player data.
+                save_wireless_store(&*host);
                 feedback(
                     host,
                     &format!("Wireless charging set to network {network} mode {mode}."),
@@ -1614,8 +1677,27 @@ impl Hooks for Mod {
         Flow::Continue
     }
 
+    /// The worlds are open and the tick loop has not run: load this
+    /// world's persisted wireless settings (slice 8; solcarrot's load
+    /// point). The table is replaced, never merged — a setting belongs
+    /// to the save that wrote it, as upstream's attachment belongs to
+    /// the player data in that save.
+    fn server_started(&self, host: &mut dyn ServerHost, _event: &mut ServerStartedEvent) {
+        replace_wireless_settings(load_wireless_store(&*host));
+    }
+
+    /// The server begins teardown (worlds still loaded): flush the
+    /// wireless settings file (slice 8; solcarrot's flush point). The
+    /// command already wrote every change, so this only repeats it.
+    fn server_stopping(&self, host: &mut dyn ServerHost, _event: &mut ServerStoppingEvent) {
+        save_wireless_store(&*host);
+    }
+
     /// A world opened or closed: the queued positions and the last cycle's requests are per world.
-    fn world_lifecycle(&self, _host: &mut dyn ServerHost, _event: &mut WorldLifecycleEvent<'_>) {
+    /// The wireless settings flush on a final close and clear with the
+    /// world (slice 8); a failed open clears without saving over the
+    /// file a failed open never adopted.
+    fn world_lifecycle(&self, host: &mut dyn ServerHost, event: &mut WorldLifecycleEvent<'_>) {
         QUEUE
             .lock()
             .expect("the queue lock is held for one clear")
@@ -1628,14 +1710,26 @@ impl Hooks for Mod {
             .lock()
             .expect("the desired lock is held for one clear")
             .clear();
-        WIRELESS_SETTINGS
-            .lock()
-            .expect("the wireless lock is held for one clear")
-            .clear();
         CONTROLLER_REGISTRY
             .lock()
             .expect("the registry lock is held for one clear")
             .clear();
+        match event.phase {
+            WorldPhase::WorldCloseFinal | WorldPhase::WorldCloseFailed => {
+                save_wireless_store(&*host);
+                WIRELESS_SETTINGS
+                    .lock()
+                    .expect("the wireless lock is held for one clear")
+                    .clear();
+            }
+            WorldPhase::WorldOpenFailed => {
+                WIRELESS_SETTINGS
+                    .lock()
+                    .expect("the wireless lock is held for one clear")
+                    .clear();
+            }
+            _ => {}
+        }
     }
 
     /// After a level's tick: every network of that level runs one cycle. A block entity is out of
@@ -2418,6 +2512,69 @@ mod tests {
                 slot: 102
             }
         );
+    }
+
+    /// Slice 8: the table the wireless command writes is the table the
+    /// per-world store reloads — replace/snapshot round-trip through the
+    /// runtime text format, still bounded by the live table's cap. The
+    /// table is restored afterwards, so a parallel reader sees no change.
+    #[test]
+    fn wireless_settings_round_trip_through_replace_and_snapshot() {
+        use std::collections::BTreeMap;
+        let saved = wireless_snapshot();
+        let mut want = BTreeMap::new();
+        want.insert(
+            42,
+            WirelessSetting {
+                network: 77,
+                mode: 3,
+            },
+        );
+        want.insert(
+            43,
+            WirelessSetting {
+                network: 78,
+                mode: 9,
+            },
+        );
+        replace_wireless_settings(want.clone());
+        assert_eq!(wireless_setting(42), want[&42]);
+        assert_eq!(wireless_setting(43), want[&43]);
+        assert_eq!(
+            wireless_setting(44),
+            WirelessSetting::default(),
+            "an absent player keeps the default (never-configured)"
+        );
+        assert_eq!(
+            crate::runtime::parse_wireless_store(&crate::runtime::format_wireless_store(
+                &wireless_snapshot()
+            )),
+            want,
+            "snapshot -> store text -> parse is the map replace loaded"
+        );
+        let big: BTreeMap<u128, WirelessSetting> = (0..300_u128)
+            .map(|uuid| {
+                (
+                    uuid,
+                    WirelessSetting {
+                        network: 1,
+                        mode: 3,
+                    },
+                )
+            })
+            .collect();
+        replace_wireless_settings(big);
+        let snapshot = wireless_snapshot();
+        assert_eq!(
+            snapshot.len(),
+            WIRELESS_CAP,
+            "the cap still bounds the loaded table"
+        );
+        assert!(
+            snapshot.contains_key(&299) && !snapshot.contains_key(&0),
+            "the oldest (smallest-UUID) entries drop first"
+        );
+        replace_wireless_settings(saved);
     }
 
     /// Slice 2: the site of "creating flux" is an obsidian click with a bedrock or flux-block

@@ -9,13 +9,14 @@ id = "fluxnetworks"
 name = "Flux Networks"
 # The port's own version, not the original mod's 8.0.0: a resubmission is always a new version
 # (the retired .hnmod bundle was 0.1.0).
-version = "0.2.8"
+version = "0.2.9"
 description = """Wireless energy networks: a plug pulls Forge Energy out of the blocks beside it, the network
 moves it to the points by priority, and a point pushes it into the blocks beside it. The three
 storages (2,000,000 / 16,000,000 / 128,000,000 FE) are network buffers a plug and a point can also
 fill and drain. Devices join a network by id; /fluxnetworks info, energy, network and priority set
 one and read a device back. A joined flux controller wirelessly charges the selected stack, the
-off hand, the non-selected hotbar slots and the armor slots its owner enables. No configurator
+off hand, the non-selected hotbar slots and the armor slots its owner enables, and each player's
+wireless network and mode persist in the world save. No configurator
 GUI, no network security and no connection rendering."""
 authors = ["Sonar Sonic", "BloCamLimb", "Horizon native mod contributors"]
 # A native mod: Rust in src/, compiled by the launcher against the game build [native] pins,
