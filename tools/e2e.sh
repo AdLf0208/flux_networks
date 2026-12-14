@@ -290,9 +290,11 @@ arena
 # the acting player has joined devices to this session. These phases
 # therefore run before every other join in the script and restore
 # `maximumPerPlayer = -1` at the end, so later legs join unlimited.
-# The super-admin bypass is level-derived here: with
-# `enableSuperAdmin = false` nobody bypasses (the refusal leg); with
-# it on at required level 1, this player bypasses (NS3).
+# The super-admin bypass reads the persisted flag here (slice 14):
+# with `enableSuperAdmin = false` nobody bypasses (the refusal leg);
+# with it on at required level 1 but no activation yet, this player
+# still does not bypass (NS3) — activation is the SA phases below,
+# right after NS4.
 rewrite_networks_config() { # CAP ENABLE REQUIRED: whole-file rewrite + reload wait
     cat > "$XDG_CONFIG_HOME/fluxnetworks-server.toml" <<CFG
 [networks]
@@ -348,13 +350,14 @@ if [ "$SELFTEST" = 1 ]; then
 fi
 echo "NETWORKS-CAP: with maximumPerPlayer=1 reloaded mid-run (enableSuperAdmin=false), the first join read network 901 exact (parsed) and the second distinct join was refused with the exact reply 'Network 902 refused: maximumPerPlayer 1 reached.' while plug A still read network 901 parsed"
 
-echo "== NS3: super-admin bypass — enableSuperAdmin=true, required 1: a third network (903) joins despite the cap =="
+echo "== NS3: enableSuperAdmin=true, required 1, but the flag is not set — 903 is still refused (slice 14: the level alone no longer bypasses) =="
 rewrite_networks_config 1 true 1
-join_network 21 100 18 903
-ns_b903=$(info 21 100 18)
-echo "  plug B after the bypass join: $ns_b903"
-[ "$(network_of "$ns_b903")" = "903" ] || fail "the super-admin bypass join did not read network 903: $ns_b903"
-echo "NETWORKS-SUPERADMIN: with enableSuperAdmin=true reloaded (maximumPerPlayer=1, superAdminRequiredPermission=1), this player's join to network 903 read 903 exact (parsed) — the level-derived super-admin bypass"
+say "fluxnetworks network 903 21 100 18"
+refused_text 903 1
+ns_b=$(info 21 100 18)
+echo "  plug B after the refusal: $ns_b"
+[ "$(network_of "$ns_b")" = "none" ] || fail "the unactivated 903 join moved plug B: $ns_b"
+echo "NETWORKS-SUPERADMIN-OFF: with enableSuperAdmin=true reloaded (maximumPerPlayer=1, superAdminRequiredPermission=1) and no activation, the join to network 903 was refused with the exact reply while plug B still read network none parsed — the bypass is the persisted flag, not the level (slice 13's live derivation replaced)"
 
 echo "== NS4: maximumPerPlayer=-1 reloaded mid-run — 902 now joins =="
 rewrite_networks_config -1 true 1
@@ -363,6 +366,105 @@ ns_a902=$(info 23 100 18)
 echo "  plug A after the unlimited join: $ns_a902"
 [ "$(network_of "$ns_a902")" = "902" ] || fail "the -1 restore did not let plug A join network 902: $ns_a902"
 echo "NETWORKS-UNLIMITED: restoring maximumPerPlayer=-1 mid-run let plug A join network 902, reading 902 exact (parsed)"
+
+# ---- slice 14: super-admin activation + persistence ------------------------------------------
+# Upstream's bypass is a persisted per-player flag
+# (`FluxPlayerData.java:19,62-67`), set by activation when
+# `canActivateSuperAdmin` passes (`:58-60`) or by a level-3+ source for
+# others (`FluxCommands.java:48`). The flag and the joined set ride the
+# slice-8 world-save store (`players.tsv`), so both survive a relaunch.
+superadmin_text() { # LINE: waits for the exact reply in chat
+    local want=$1 out
+    for _ in $(seq 1 10); do
+        out=$(ctrl messages 20)
+        if jq -r '.chat[]' <<<"$out" | grep -qx "$want"; then
+            echo "  superadmin reply: $want"
+            return
+        fi
+        ctrl wait 4 >/dev/null
+    done
+    fail "never saw the superadmin reply '$want': $out"
+}
+sa_store_path() { echo "$SCRATCH/saves/$WORLD/horizon-mod-data/fluxnetworks/players.tsv"; }
+sa_check_store() { # EXPECTED_FLAG JOINED_ID: the one record line holds exactly this
+    local want_flag=$1 want_joined=$2 file
+    file=$(sa_store_path)
+    [ -s "$file" ] || fail "no player store file at $file: $(find "$SCRATCH/saves" -name players.tsv 2>/dev/null)"
+    echo "  player store file $file:"
+    cat "$file"
+    [ "$(head -1 "$file")" = "# fluxnetworks players v1" ] \
+        || fail "the player store header is '$(head -1 "$file")'"
+    [ "$(awk '!/^#/ {n++} END {print n+0}' "$file")" = 1 ] \
+        || fail "the player store does not hold exactly one record: $(cat "$file")"
+    local sa_flag sa_joined
+    sa_flag=$(awk -F'\t' '!/^#/ {print $2}' "$file")
+    sa_joined=$(awk -F'\t' '!/^#/ {print $3}' "$file")
+    echo "  store record: super_admin=$sa_flag joined=$sa_joined"
+    [ "$sa_flag" = "$want_flag" ] || fail "the store flag is $sa_flag, expected $want_flag"
+    case ",$sa_joined," in
+        *",$want_joined,"*) ;;
+        *) fail "the store joined set '$sa_joined' does not contain $want_joined" ;;
+    esac
+}
+
+echo "== SA1: superAdminRequiredPermission=3 + maximumPerPlayer=1 reloaded mid-run — refused before activation, device still reads 902 =="
+rewrite_networks_config 1 true 3
+say "fluxnetworks network 904 23 100 18"
+refused_text 904 1
+sa_a=$(info 23 100 18)
+echo "  plug A after the refusal: $sa_a"
+[ "$(network_of "$sa_a")" = "902" ] || fail "the pre-activation 904 join moved plug A: $sa_a"
+if [ "$SELFTEST" = 1 ]; then
+    echo "  SELFTEST: expecting the refused join to have read network 904 (this must fail)"
+    [ "$(network_of "$sa_a")" != "904" ] || fail "SELFTEST inverted-superadmin-refused: the refused join still read network 902, as it should"
+fi
+echo "SUPERADMIN-REFUSED: with superAdminRequiredPermission=3 and maximumPerPlayer=1 reloaded mid-run (enableSuperAdmin=true, flag unset), the join to network 904 was refused with the exact reply 'Network 904 refused: maximumPerPlayer 1 reached.' while plug A still read network 902 parsed"
+
+echo "== SA2: activation — the exact upstream reply =="
+say "fluxnetworks superadmin on"
+superadmin_text "You are now a network super admin"
+echo "SUPERADMIN-ACTIVATED: the activation command answered exactly 'You are now a network super admin' (parsed chat line)"
+
+echo "== SA3: a further join bypasses the cap, and the store holds flag+joined =="
+join_network 23 100 18 904
+sa_a904=$(info 23 100 18)
+echo "  plug A after the bypass join: $sa_a904"
+[ "$(network_of "$sa_a904")" = "904" ] || fail "the activated bypass join did not read network 904: $sa_a904"
+sa_check_store 1 904
+echo "SUPERADMIN-BYPASS: after activation the join to network 904 read 904 exact (parsed) despite maximumPerPlayer=1, and the persisted player store holds super_admin=1 with 904 in the joined set (file parsed)"
+
+echo "== SA4: relaunch the same world, NO superadmin command — the flag and the joined set survive =="
+ctrl quit >/dev/null 2>&1 || true
+sleep 2
+echo "  relaunched world $WORLD; issuing no superadmin command from here"
+launch
+ctrl tp 22.5 100 19.5 >/dev/null
+ctrl wait 10 >/dev/null
+ctrl messages 20 | jq -e '[.chat[] | select(test("network super admin"))] | length == 0' >/dev/null \
+    || fail "a superadmin reply is already in chat after relaunch: $(ctrl messages 20 | jq -c .chat)"
+sa_check_store 1 904
+join_network 23 100 18 905
+sa_a905=$(info 23 100 18)
+echo "  plug A after the relaunched bypass join: $sa_a905"
+[ "$(network_of "$sa_a905")" = "905" ] || fail "the post-relaunch bypass join did not read network 905: $sa_a905"
+sa_check_store 1 905
+echo "SUPERADMIN-RELAUNCHED: after relaunching the same world with no superadmin command re-issued, the join to network 905 read 905 exact (parsed) despite maximumPerPlayer=1 (the persisted flag still bypasses), and the store still holds super_admin=1 with 904 and 905 joined (file parsed)"
+
+echo "== SA5: deactivation restores the refusal (the persisted joined count still binds) =="
+say "fluxnetworks superadmin off"
+superadmin_text "You are no longer a network super admin"
+say "fluxnetworks network 906 23 100 18"
+refused_text 906 1
+sa_a906=$(info 23 100 18)
+echo "  plug A after the post-deactivation refusal: $sa_a906"
+[ "$(network_of "$sa_a906")" = "905" ] || fail "the post-deactivation 906 join moved plug A: $sa_a906"
+if [ "$SELFTEST" = 1 ]; then
+    echo "  SELFTEST: expecting the refused join to have read network 906 (this must fail)"
+    [ "$(network_of "$sa_a906")" != "906" ] || fail "SELFTEST inverted-superadmin-deactivated: the refused join still read network 905, as it should"
+fi
+sa_check_store 0 905
+echo "SUPERADMIN-DEACTIVATED: deactivation answered exactly 'You are no longer a network super admin' (parsed), the join to network 906 was refused with the exact reply while plug A still read network 905 parsed (the persisted joined count binds again), and the store holds super_admin=0 with 905 joined (file parsed)"
+rewrite_networks_config -1 true 1
 
 # ---- slice 2: "creating flux" ---------------------------------------------------------------
 # Upstream's `EventHandler.onPlayerInteract`: an obsidian block with a bedrock (or flux-block)

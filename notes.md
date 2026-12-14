@@ -2946,25 +2946,214 @@ Skills: superpowers/using-superpowers, writing-plans, test-driven-development, s
 Package: `fluxnetworks.hmod`, **188,574 B**, sha256
 `65bfdad007629c89f00b0c4713603ac997832fb2e2a1cdccf15cdfa841251271`.
 
+## Slice 14 — super-admin activation + per-player persistence: the flag is persisted, the level only gates turning it on (0.2.15)
+
+**Pin:** Horizon `11cd4438f756aa5ed1fb90802dfde0cf7a9e38be` + horizon-mixins
+`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`, `package_format` 6, `content_api` "0.2".
+**Version 0.2.15.** Class `content`, tier `machines`, licence MIT rank 0, unchanged.
+No publishing in this slice (the orchestrator appends any bump via the
+publisher onto the retained MR).
+
+### Gate first (upstream activation semantics + pin surfaces, before any edit)
+
+Evidence: `ports/_shared/evidence/fluxnetworks/superadminpersist/gate.md`
+(and `slot-status-start.log`: no flux job, no orphan lease). Upstream
+(`SonarSonic/Flux-Networks` 1.21 @ `ea8b6e0`, shallow clone read this
+slice, deleted after the gate): the flag is a persisted per-player
+boolean (`FluxPlayerData.java:19`, NBT `super_admin`,
+`FluxConstants.java:141`); `canActivateSuperAdmin` (`:58-60`) is the
+key on plus `hasPermissions(requiredLevel)`; `isPlayerSuperAdmin`
+(`:62-67`) reads the flag alone while the key is on — the level only
+gates activation, never bypasses live. `/fluxnetworks superadmin
+<targets> <enable>` (`FluxCommands.java:22-35,47-53`): branch gate
+level 1; for others `(flag || enableSuperAdmin) && source.hasPermission(3)`,
+for self `flag || canActivateSuperAdmin`; on change the target gets
+`gui.fluxnetworks.superadmin.on/off`; the configurator GUI packet is
+the same self rule (`Messages.java:274-281`). Pin per part at 11cd443
+(full table in the gate): self activation rides this port's own
+command registry (level-0 self-service usage beside `wireless`,
+**gated**); set-others rides `Command::op(usage, 3)` plus an online
+player-name lookup and a level read, console source as level 4
+(**gated**, name-only deviation below); the persisted flag and the
+joined set ride the slice-8 wireless store route as a second file
+(`players.tsv` via `world_data_files()` + `ConfigPath`, **gated**);
+`canActivate` reads `PlayerRef::permission_level` (gated slice 13);
+the configurator GUI toggle has no surface here
+(`blocked(no configurator GUI surface)`, not needed — the command is
+upstream's own surface); network creation/owner records stay
+`blocked(no network creation/owner surface at pin 11cd443)` and the
+slice-11 declared-buffer rows stand, neither retried.
+
+### What changed
+
+| File | Change |
+|---|---|
+| `src/runtime.rs` | `PlayerRecord` (`super_admin`, `joined`) with `note_joined`; `format_player_store`/`parse_player_store` (`# fluxnetworks players v1` header, one `<32-hex-uuid>, <0|1>, <joined csv|->` line per player, malformed lines skipped); `can_activate_super_admin` (key + level), `is_player_super_admin(key, flag)` replacing slice 13's level derivation, `may_set_super_admin` (`FluxCommands.java:47-50`), `SUPERADMIN_ON_LINE`/`SUPERADMIN_OFF_LINE` — 7 new tests (105 total, was 98) |
+| `src/lib.rs` | `PLAYER_STORE` (FIFO cap 256, the wireless shape) over `players.tsv`: loaded at `server_started`, saved on every join-growth and flag change, at `server_stopping` and `WorldCloseFinal`, cleared on final/failed close and failed open; two new usages (seven total): level-0 `superadmin <enable:word>` (self) and level-3 `superadmin <target:word> <enable:word>` (others by exact online name); the join arm now reads the persisted flag and persists a grown joined set at once; the slice-13 session-lived `JOINED_NETWORKS` table is gone — 1 glue test (the flag setter reports only changes) |
+| `tools/e2e.sh` | NS3 expectation flips (below); SA1-SA5 phases after NS4: required 3 + cap 1 refused before activation (exact reply, plug still reads 902), activation answered exact, bypass join to 904 with the store file parsed (`super_admin=1`, joined `901,902,904`), world relaunch with no command re-issued (905 joins, store holds flag + `904,905`), deactivation answered exact and the refusal for 906 returns with `super_admin=0` in the store |
+| `horizon-mod.toml`, `Cargo.toml` | 0.2.14 -> **0.2.15** (description names the persisted flag and the persisted joined set) |
+
+### TDD and ladder
+
+Runtime+glue red first: the new player-store and activation rules
+failed to compile (33 errors, `red-test.log`, slot exit 101,
+forwarded), then green. First green attempt: **105 passed** (was 98),
+clippy `--locked -D warnings` clean, but the forwarded
+`cargo fmt --check` failed (`test-fmt-clippy1.log`, FMT_EXIT:1), so
+`cargo fmt` ran as one direct local run (slices 5-13 precedent,
+`fmt-direct.log`), then the forwarded check passed
+(`final-test-clippy.log`, TEST_EXIT:0 FMT_EXIT:0 CLIPPY_LOCKED_EXIT:0).
+Package built twice byte-identical and delivered to the port root:
+**193,422 B**, sha256
+`35faaf79b2343639d9475b6c78d4969c2306fcb71caa141c1799d5d71e1d7140`,
+135 entries, no packed `Cargo.lock` (`sdk-build2b.log`, BUILD2_EXIT:0
++ CMP_OK). `check` exit 0 (forwarded) and `fits` against the pin build
+exit 0 (`11cd443 made for`, `check-fits-forwarded.log`), both with
+`HORIZON_SDK_BASE` exported to the 11cd443 channel. Carry `--check`
+shows only the 7 known loot DIFFs (`carry-check.log`). Routing per
+step: `BUILD_LOCAL` unset forwarded first for test/clippy/fmt-check/
+check/fits; the package builds local (`BUILD_LOCAL=1`, slice 4/13
+reason: a forwarded build lands in the remote `target/` and does not
+pull the `.hmod` back); `cargo fmt` itself direct local only after
+the forwarded FMT_EXIT:1; launcher build and e2e legs local on the
+launcher export (`~/.cache/horizon-e2e`, native-11cd443-6b6ad2a8cbe7).
+Finish-only adoption: this slice was completed by a respawn after a
+provider outage; the respawn re-ran forwarded test/fmt/clippy-locked
+(`final-test-clippy-fresh.log`, 105 passed, all exit 0), carry
+(`carry-check-fresh.log`, identical to the predecessor's), the x2
+package build (byte-identical, same sha256, `sdk-build-fresh.log`),
+forwarded check/fits (`check-fits-fresh.log`) and verify-sdk-package
+(`verify-fresh.log`, 1/1; its tests line reads the older
+`sdk-test.log`, the 105 count is the final-test-clippy logs), and
+adopted the gate, red, launcher and e2e logs unchanged (source and
+package bytes identical, re-measured).
+
+### In-game proof (launcher-built game, native-11cd443-6b6ad2a8cbe7)
+
+Evidence `ports/_shared/evidence/fluxnetworks/superadminpersist/`
+(copies in `ports/_shared/evidence/fluxnetworks-e2e/e2e-superadminpersist-*.log`,
+byte-identical): main leg **PASS + EXIT:0**, unmodded control
+**FAIL + EXIT:1** (`expected fluxnetworks:flux_plug at 23,100,18, got
+'minecraft:air'`), `SELFTEST=1` **FAIL + EXIT:1** at the NS1 inverted
+expectation (`SELFTEST inverted-networkscap-first`; the inverted
+refused read sits behind it). Verbatim SA lines:
+
+```
+SUPERADMIN-REFUSED: with superAdminRequiredPermission=3 and maximumPerPlayer=1 reloaded mid-run (enableSuperAdmin=true, flag unset), the join to network 904 was refused with the exact reply 'Network 904 refused: maximumPerPlayer 1 reached.' while plug A still read network 902 parsed
+SUPERADMIN-ACTIVATED: the activation command answered exactly 'You are now a network super admin' (parsed chat line)
+SUPERADMIN-BYPASS: after activation the join to network 904 read 904 exact (parsed) despite maximumPerPlayer=1, and the persisted player store holds super_admin=1 with 904 in the joined set (file parsed)
+SUPERADMIN-RELAUNCHED: after relaunching the same world with no superadmin command re-issued, the join to network 905 read 905 exact (parsed) despite maximumPerPlayer=1 (the persisted flag still bypasses), and the store still holds super_admin=1 with 904 and 905 joined (file parsed)
+SUPERADMIN-DEACTIVATED: deactivation answered exactly 'You are no longer a network super admin' (parsed), the join to network 906 was refused with the exact reply while plug A still read network 905 parsed (the persisted joined count binds again), and the store holds super_admin=0 with 905 joined (file parsed)
+```
+
+NS1-NS4 are green in the same run with the NS3 expectation corrected
+to upstream: key on at required 1 with the flag unset, the join to
+903 is now refused exact (`NETWORKS-SUPERADMIN-OFF`, plug B still
+reads none). CH/EC/FR/WP/WS/WC/CB/BK legs, the recipetypes legs and
+the transfer legs are green in the same run.
+
+### Coverage (activation + persistence, per part)
+
+| Family | State | Where |
+|---|---|---|
+| `canActivateSuperAdmin` (key on + level >= required; unreadable level never) | **unit-tested** | `activation_needs_the_key_and_the_permission_level` |
+| bypass reads the persisted flag, not the level | **unit-tested** | `the_persisted_flag_is_the_bypass_not_the_level` |
+| who may set the flag (self rights, level-3+ source for others, key-off clearing) | **unit-tested** | `only_activation_rights_or_a_level_three_source_may_set_the_flag` |
+| on/off replies are the upstream lang lines | **unit-tested** | `the_activation_replies_are_upstream_lang_lines` |
+| flag setter reports only changes | **unit-tested** | `the_flag_setter_reports_only_changes` |
+| player store round-trips flag + joined set; malformed lines skipped | **unit-tested** | `the_player_store_round_trips_flag_and_joined_networks`, `the_player_store_skips_malformed_lines` |
+| refused before activation at required 3 + cap 1 (exact reply, device unchanged) | **tested** | SA1 |
+| activation reply exact (parsed chat line) | **tested** | SA2 |
+| further join bypasses under the cap; store holds `super_admin=1` + joined set (file parsed) | **tested** | SA3 |
+| flag + joined set survive a world relaunch, no command re-issued | **tested** | SA4 |
+| deactivation restores the refusal; store holds `super_admin=0` | **tested** | SA5 |
+| NS3 corrected: key on, flag unset → still refused | **tested** | NS3 (`NETWORKS-SUPERADMIN-OFF`) |
+| set-others by a level-3+ source (in game) | **not tested in game** | unit-tested (`may_set_super_admin`); the e2e drives the self branch only — next slice |
+| activation refusal reply / unchanged-flag reply wording | **not upstream** | port lines (deviation 3); the rule itself is unit-tested |
+| configurator GUI toggle (`Messages.java:274` packet route) | `blocked(no configurator GUI surface)` | gate; the command carries the same self rule |
+| network creation / owner records (`FluxNetworkData.createNetwork`) | `blocked(no network creation/owner surface at pin 11cd443)` | slice-13 row stands, not retried |
+| declared block buffers (`block_energy` capacity/max_insert/max_extract) | `blocked(DefaultCapabilitiesRegistrar::block_energy)` | slice-11 row, unchanged |
+| storage item buffers (`ITEM_ENERGY` registration), crafting payload clamp | `blocked(item-energy registration)` | slice-11 row, unchanged |
+| curios slots | `blocked(no-curio-surface)` | unchanged row |
+
+### Deviations
+
+1. **Semantics corrected vs slice 13.** Slice 13's NS3 proved the
+   level-derived bypass (key on at required 1 joined 903 with no
+   activation). Upstream never does that: activation is what sets
+   the flag, and the level only gates activation
+   (`FluxPlayerData.java:58-67`). This slice replaces the derivation,
+   so an operator who never activates no longer bypasses, and NS3's
+   expectation flips to the refusal. Slice 13 deviation 2 is
+   superseded; `enableSuperAdmin = false` still makes nobody a super
+   admin in both shapes.
+2. **Set-others names an online player; upstream takes a profile.**
+   The pin has no GameProfile argument type, so the others form
+   finds the target by exact name among online players
+   (`PlayerRef::name()`), registers behind the dispatcher at level 3
+   (the stricter half of upstream's level-1 branch + level-3 body
+   gate), and reads a console source as level 4 (vanilla console
+   `hasPermission` is always true). An offline target cannot be set
+   here; upstream can name one.
+3. **Two replies are port lines, not upstream lang.** When
+   `may_set_super_admin` refuses, the handler answers
+   `Super admin status refused: permission level <shown> does not
+   meet superAdminRequiredPermission <required>.`, and an unchanged
+   flag answers `You are already a network super admin.` /
+   `You are not a network super admin.` Upstream sends no message
+   on an unchanged set (`FluxCommands.java:47-50`); the on/off
+   change replies are the exact lang lines. The refusal *rule* is
+   unit-tested and e2e-proven only through its join-side effect
+   (SA1), never through these wordings.
+4. **The joined set persists; the count still counts joins, not
+   creations.** Slice 13 deviation 3 is superseded: the set rides
+   `players.tsv` and survives relaunch (SA4). But the cap still
+   adapts to the join command because network creation/owner
+   records remain `blocked(no network creation/owner surface at pin
+   11cd443)`; unlinking a device does not forget its network,
+   console joins stay uncapped (no acting player), and a preset
+   `network_id` bypasses the count — slice 13 deviations 1 and 4
+   stand as written there.
+5. **The player store is FIFO-bounded at 256 players**, the wireless
+   store's shape: past the cap the oldest record is evicted and
+   that player rejoins as never-configured (flag unset, nothing
+   joined). Upstream's attachment has no cap.
+
+### Changelog for 0.2.15
+
+> Super admin is now the persisted per-player flag upstream keeps:
+> /fluxnetworks superadmin turns it on and off (the exact upstream
+> replies), the level only gates activation, and the flag plus each
+> player's joined networks persist in the world save, so the
+> maximumPerPlayer bypass survives a relaunch. Proven in game: at
+> superAdminRequiredPermission 3 with maximumPerPlayer 1 the join
+> was refused before activation, activation answered exact, a
+> further join bypassed with the store holding the flag and the
+> joined set, the bypass held after relaunch with no command
+> re-issued, and deactivation restored the refusal. Package 193422 B,
+> sha256 35faaf79b2343639d9475b6c78d4969c2306fcb71caa141c1799d5d71e1d7140,
+> check and fits (pin) exit 0, verify-sdk-package 1/1, 105 tests.
+
+Skills: superpowers/using-superpowers, writing-plans, test-driven-development, systematic-debugging, verification-before-completion; BeautifulRust/rust-best-practices, rust-review
+
+Package: `fluxnetworks.hmod`, **193,422 B**, sha256
+`35faaf79b2343639d9475b6c78d4969c2306fcb71caa141c1799d5d71e1d7140`.
+
 ## Next slice
 
-Gate the super-admin activation surface and per-player persistence
-(`FluxPlayerData.java:19,58-67`: the persisted `superAdmin` flag,
-set only when `canActivateSuperAdmin` passes — key on plus
-permission level — and settable for others by a level-3+ source,
-`FluxCommands.java:48`) against the pin at 11cd443 before any edit:
-slice 13 derived the bypass live from the permission level because
-the flag/activation surface is `blocked(...)` there, and the joined
-set is session-lived (deviation 3); the slice-8 wireless store
-(`wireless.tsv` in the world save) is the persistence precedent
-already in this port. It fits the `machines` tier: a persisted
-per-player flag plus the joined-count store on the existing
-save-file route, no new hook class. In-game assertion: with
-`superAdminRequiredPermission = 3` and `maximumPerPlayer = 1`
-reloaded mid-run, the player is refused a second network before
-activation (exact refusal, device still reads the first network
-parsed), activates super admin (reply parsed), joins a further
-network despite the cap (reads exact), the flag survives a relaunch
-of the same world (bypass still holds with no command re-issued),
-and deactivation restores the refusal; SELFTEST inverting the
-refused read.
+Prove the set-others superadmin branch in game. Slice 14 gated and
+implemented it (`Command::op(..., 3)`, exact online-name lookup,
+console source as level 4, `may_set_super_admin` unit-tested), but
+the e2e drives only the self branch (SA1-SA5) and the coverage table
+marks set-others "not tested in game". It fits the `machines` tier:
+no new surface, only a second harness player (or the console source
+path) against the existing store. In-game assertion: with the key on,
+a level-3+ source sets a named online target on (the target's parsed
+reply is the exact on-line, the store file holds `super_admin=1` for
+the target's uuid), the target then joins past `maximumPerPlayer=1`
+(reads exact) while an unactivated player is still refused exact,
+and a source below level 3 cannot set others (refusal parsed, store
+unchanged); SELFTEST inverting the store read. If a second player
+cannot be driven by the harness at this pin, record
+`blocked(<exact missing surface>)` for the target-side legs and keep
+the console-source legs.

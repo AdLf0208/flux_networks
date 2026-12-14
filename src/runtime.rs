@@ -815,6 +815,125 @@ pub fn parse_wireless_store(text: &str) -> std::collections::BTreeMap<u128, Wire
     settings
 }
 
+/// One player's persisted records (slice 14): the super-admin flag
+/// (`FluxPlayerData.superAdmin`, `:19`) and the distinct networks the
+/// player has joined through the join command (this port's stand-in
+/// for upstream's owned-network count). Upstream persists both kinds
+/// of per-player state with the player data; the glue carries this
+/// record through the save's mod-data file, exactly as it carries the
+/// wireless setting (slice 8).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PlayerRecord {
+    /// `FluxPlayerData.superAdmin` (`:19`, NBT `super_admin`).
+    pub super_admin: bool,
+    /// The distinct network ids this player has joined, in join order.
+    pub joined: Vec<i32>,
+}
+
+impl PlayerRecord {
+    /// Record a joined network, once: returns whether the set grew.
+    pub fn note_joined(&mut self, network: i32) -> bool {
+        if self.joined.contains(&network) {
+            return false;
+        }
+        self.joined.push(network);
+        true
+    }
+}
+
+/// The persisted player store's header line (slice 14): the file's
+/// first line, marking the format version for a future migration.
+pub const PLAYER_STORE_HEADER: &str = "# fluxnetworks players v1";
+
+/// Format the persisted player records: the header, then one
+/// `<32 hex UUID>\t<super_admin 0|1>\t<joined csv|->` line per player,
+/// in UUID order (the wireless store's shape, slice 8).
+#[must_use]
+pub fn format_player_store(records: &std::collections::BTreeMap<u128, PlayerRecord>) -> String {
+    let mut out = String::from(PLAYER_STORE_HEADER);
+    out.push('\n');
+    for (uuid, record) in records {
+        let joined = if record.joined.is_empty() {
+            "-".to_string()
+        } else {
+            record
+                .joined
+                .iter()
+                .map(i32::to_string)
+                .collect::<Vec<_>>()
+                .join(",")
+        };
+        out.push_str(&format!(
+            "{uuid:032x}\t{}\t{joined}\n",
+            u8::from(record.super_admin)
+        ));
+    }
+    out
+}
+
+/// Parse the persisted player records, skipping malformed lines
+/// instead of losing the rest (the wireless store rule). A player
+/// with no line is absent — the never-configured case, whose lookup
+/// falls back to [`PlayerRecord::default`]. A repeated UUID's last
+/// well-formed line wins; a repeated joined id is kept once.
+#[must_use]
+pub fn parse_player_store(text: &str) -> std::collections::BTreeMap<u128, PlayerRecord> {
+    let mut records = std::collections::BTreeMap::new();
+    for raw in text.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let mut fields = line.split('\t');
+        let (Some(uuid), Some(flag), Some(joined), None) =
+            (fields.next(), fields.next(), fields.next(), fields.next())
+        else {
+            continue;
+        };
+        let uuid = uuid.trim();
+        if !(uuid.len() == 32 && uuid.bytes().all(|b| b.is_ascii_hexdigit())) {
+            continue;
+        }
+        let Ok(uuid) = u128::from_str_radix(uuid, 16) else {
+            continue;
+        };
+        let super_admin = match flag.trim() {
+            "0" => false,
+            "1" => true,
+            _ => continue,
+        };
+        let joined_field = joined.trim();
+        let mut networks = Vec::new();
+        if joined_field != "-" {
+            let mut malformed = false;
+            for part in joined_field.split(',') {
+                match part.trim().parse::<i32>() {
+                    Ok(network) => {
+                        if !networks.contains(&network) {
+                            networks.push(network);
+                        }
+                    }
+                    Err(_) => {
+                        malformed = true;
+                        break;
+                    }
+                }
+            }
+            if malformed {
+                continue;
+            }
+        }
+        records.insert(
+            uuid,
+            PlayerRecord {
+                super_admin,
+                joined: networks,
+            },
+        );
+    }
+    records
+}
+
 /// The stacks `setting` lets a controller on `controller_network` charge
 /// for one player, in upstream handler order (main, off, hotbar, armor):
 /// the selected hotbar slot drops out of the hotbar class, and a selected
@@ -1041,15 +1160,12 @@ impl Default for NetworksConfig {
     }
 }
 
-/// Whether the acting player is a super admin under the live rules:
-/// upstream's persisted flag is set only by a player who can activate
-/// (`enableSuperAdmin && hasPermissions(required)`,
-/// `FluxPlayerData.java:58-60`), and with the key off nobody is one
-/// (`:62-67`). This port derives the same answer live from the
-/// permission level (slice 13's deviation: no persisted flag, no
-/// activation toggle); an unreadable level never bypasses.
+/// Whether a player may activate super admin
+/// (`FluxPlayerData.canActivateSuperAdmin`, `:58-60`): the key on plus
+/// the player's permission level at or above the requirement. An
+/// unreadable level never activates.
 #[must_use]
-pub const fn is_super_admin(
+pub const fn can_activate_super_admin(
     enable_super_admin: bool,
     required_permission: i32,
     permission_level: Option<u8>,
@@ -1062,6 +1178,51 @@ pub const fn is_super_admin(
         None => false,
     }
 }
+
+/// Whether a player **is** a super admin
+/// (`FluxPlayerData.isPlayerSuperAdmin`, `:62-67`): the persisted flag
+/// alone, and only while the key is on. The permission level does not
+/// enter — it only gates activation (slice 13's live derivation is
+/// replaced by the flag here).
+#[must_use]
+pub const fn is_player_super_admin(enable_super_admin: bool, super_admin_flag: bool) -> bool {
+    enable_super_admin && super_admin_flag
+}
+
+/// Who may change a player's super-admin flag
+/// (`FluxCommands.java:47-50`; the GUI packet's self rule,
+/// `Messages.java:274`): the player themself when the flag is already
+/// set (so it can always be cleared) or when they can activate; anyone
+/// else only by a level-3+ source, and then only while the key is on
+/// or the flag is already set (so it can be cleared with the key off).
+/// `source_level` is the acting source's level (`None` for an
+/// unreadable source, which may never set others).
+#[must_use]
+pub const fn may_set_super_admin(
+    current_flag: bool,
+    enable_super_admin: bool,
+    required_permission: i32,
+    target_level: Option<u8>,
+    source_level: Option<u8>,
+    is_self: bool,
+) -> bool {
+    if is_self {
+        current_flag
+            || can_activate_super_admin(enable_super_admin, required_permission, target_level)
+    } else {
+        (current_flag || enable_super_admin)
+            && match source_level {
+                Some(level) => level >= 3,
+                None => false,
+            }
+    }
+}
+
+/// The reply when the flag turns on (`gui.fluxnetworks.superadmin.on`,
+/// sent to the target player upstream, `FluxCommands.java:52-53`).
+pub const SUPERADMIN_ON_LINE: &str = "You are now a network super admin";
+/// The reply when the flag turns off (`gui.fluxnetworks.superadmin.off`).
+pub const SUPERADMIN_OFF_LINE: &str = "You are no longer a network super admin";
 
 /// Whether a player at `joined_count` distinct joined networks may
 /// join another: upstream's creation cap
@@ -2963,19 +3124,148 @@ mod tests {
         assert!(may_join_network(0, false, true, 0));
     }
 
-    /// The super-admin stand-in (`FluxPlayerData.java:58-67`): with
-    /// the key off nobody is a super admin; with it on, the player's
-    /// permission level must reach the configured requirement, and an
-    /// unreadable level never bypasses.
+    /// Activation (`FluxPlayerData.java:58-60`): the key on plus the
+    /// player's permission level at or above the requirement; an
+    /// unreadable level never activates.
     #[test]
-    fn super_admin_is_the_key_plus_the_permission_level() {
-        assert!(is_super_admin(true, 1, Some(1)));
-        assert!(is_super_admin(true, 1, Some(4)));
-        assert!(!is_super_admin(true, 1, Some(0)));
-        assert!(!is_super_admin(false, 0, Some(4)));
-        assert!(is_super_admin(true, 0, Some(0)));
-        assert!(!is_super_admin(true, 0, None));
-        assert!(!is_super_admin(true, 3, Some(2)));
+    fn activation_needs_the_key_and_the_permission_level() {
+        assert!(can_activate_super_admin(true, 3, Some(3)));
+        assert!(can_activate_super_admin(true, 3, Some(4)));
+        assert!(!can_activate_super_admin(true, 3, Some(2)));
+        assert!(!can_activate_super_admin(false, 0, Some(4)));
+        assert!(can_activate_super_admin(true, 0, Some(0)));
+        assert!(!can_activate_super_admin(true, 0, None));
+    }
+
+    /// The bypass reads the persisted flag, not the level
+    /// (`FluxPlayerData.java:62-67`): flag unset never bypasses at any
+    /// level the caller could have activated at; the key off makes
+    /// nobody a super admin even with the flag set.
+    #[test]
+    fn the_persisted_flag_is_the_bypass_not_the_level() {
+        assert!(is_player_super_admin(true, true));
+        assert!(!is_player_super_admin(true, false));
+        assert!(!is_player_super_admin(false, true));
+        assert!(!is_player_super_admin(false, false));
+    }
+
+    /// Who may set the flag (`FluxCommands.java:47-50`,
+    /// `Messages.java:274`): self needs the flag already set or
+    /// activation rights; others need a level-3+ source (and the key
+    /// on, unless the flag is already set so it can be cleared).
+    #[test]
+    fn only_activation_rights_or_a_level_three_source_may_set_the_flag() {
+        // Self, flag set: may always toggle back off, whatever the level.
+        assert!(may_set_super_admin(true, true, 3, Some(0), Some(0), true));
+        assert!(may_set_super_admin(true, false, 3, Some(0), Some(0), true));
+        // Self, flag unset: activation rights decide.
+        assert!(may_set_super_admin(false, true, 3, Some(3), Some(3), true));
+        assert!(!may_set_super_admin(false, true, 3, Some(2), Some(2), true));
+        assert!(!may_set_super_admin(
+            false,
+            false,
+            3,
+            Some(4),
+            Some(4),
+            true
+        ));
+        // Others: a level-3+ source, regardless of the target's level.
+        assert!(may_set_super_admin(false, true, 3, Some(0), Some(3), false));
+        assert!(!may_set_super_admin(
+            false,
+            true,
+            3,
+            Some(4),
+            Some(2),
+            false
+        ));
+        assert!(!may_set_super_admin(
+            false,
+            false,
+            3,
+            Some(0),
+            Some(3),
+            false
+        ));
+        assert!(may_set_super_admin(true, false, 3, Some(0), Some(3), false));
+        assert!(!may_set_super_admin(true, true, 3, Some(0), None, false));
+    }
+
+    /// The activation replies are upstream's lang lines byte for byte
+    /// (`en_us.json:33-34`), the text the e2e greps.
+    #[test]
+    fn the_activation_replies_are_upstream_lang_lines() {
+        assert_eq!(SUPERADMIN_ON_LINE, "You are now a network super admin");
+        assert_eq!(
+            SUPERADMIN_OFF_LINE,
+            "You are no longer a network super admin"
+        );
+    }
+
+    /// The persisted player store (slice 14): header plus one
+    /// `<uuid>\t<flag>\t<joined csv|->` line per player, round-tripping
+    /// exactly, like the wireless store (slice 8).
+    #[test]
+    fn the_player_store_round_trips_flag_and_joined_networks() {
+        let mut store = std::collections::BTreeMap::new();
+        store.insert(
+            1_u128,
+            PlayerRecord {
+                super_admin: true,
+                joined: vec![901, 904],
+            },
+        );
+        store.insert(2_u128, PlayerRecord::default());
+        let text = format_player_store(&store);
+        assert_eq!(
+            text,
+            "# fluxnetworks players v1\n\
+             00000000000000000000000000000001\t1\t901,904\n\
+             00000000000000000000000000000002\t0\t-\n"
+        );
+        assert_eq!(parse_player_store(&text), store);
+        assert_eq!(parse_player_store(PLAYER_STORE_HEADER), store_empty());
+        assert_eq!(parse_player_store(""), store_empty());
+    }
+
+    fn store_empty() -> std::collections::BTreeMap<u128, PlayerRecord> {
+        std::collections::BTreeMap::new()
+    }
+
+    /// Malformed store lines are skipped, not fatal (the wireless
+    /// store rule); a repeated UUID's last well-formed line wins.
+    #[test]
+    fn the_player_store_skips_malformed_lines() {
+        let text = "\
+            # fluxnetworks players v1\n\
+            not-a-uuid\t1\t901\n\
+            00000000000000000000000000000003\t2\t901\n\
+            00000000000000000000000000000004\t1\t901,bogus\n\
+            00000000000000000000000000000005\t1\t901\textra\n\
+            00000000000000000000000000000006\t0\t901\n\
+            00000000000000000000000000000006\t1\t902\n";
+        let mut want = std::collections::BTreeMap::new();
+        want.insert(
+            6_u128,
+            PlayerRecord {
+                super_admin: true,
+                joined: vec![902],
+            },
+        );
+        assert_eq!(parse_player_store(text), want);
+    }
+
+    /// Joining records a distinct network once: re-joining the same id
+    /// (the already-joined free path in `may_join_network`) does not
+    /// grow the persisted set.
+    #[test]
+    fn a_joined_network_is_recorded_once() {
+        let mut record = PlayerRecord::default();
+        assert!(record.note_joined(901));
+        assert!(!record.note_joined(901));
+        assert!(record.note_joined(904));
+        assert_eq!(record.joined, vec![901, 904]);
+        assert!(!record.super_admin);
     }
 
     /// The refusal reply the join command sends (the e2e greps it

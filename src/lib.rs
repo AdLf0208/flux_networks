@@ -45,14 +45,15 @@ use crate::runtime::{
     BASIC_CAPACITY, BASIC_TRANSFER, BlacklistConfig, ConfigWipe, ControllerConfig, DEFAULT_LIMIT,
     Device, DeviceCarry, DeviceKind, EnergyConfig, GARGANTUAN_CAPACITY, GARGANTUAN_TRANSFER,
     GapAfter, HERCULEAN_CAPACITY, HERCULEAN_TRANSFER, INVALID_NETWORK, NetworksConfig,
-    PRI_GAIN_MAX, PatternCell, ServerConfig, StorageUpgrade, WirelessPhase, WirelessSetting,
-    WirelessSlot, block_blacklisted, carried_controller_with, carried_device, charge_room,
-    clamp_priority, clamp_stored_energy, comparator_strength, created_dust, creation_particles,
-    format_server_config, format_wireless_store, gap_after, is_super_admin, item_blacklisted,
-    keeps_chunk_loaded, may_join_network, network_refusal_line, parse_server_config,
-    parse_wireless_store, plan_cycle, plug_pull, point_push, pull_cap, storage_config_source,
-    storage_item_buffer, summed_energy, wipe_preserves_energy, wireless_demand, wireless_phase,
-    wireless_player_slots,
+    PRI_GAIN_MAX, PatternCell, PlayerRecord, SUPERADMIN_OFF_LINE, SUPERADMIN_ON_LINE, ServerConfig,
+    StorageUpgrade, WirelessPhase, WirelessSetting, WirelessSlot, block_blacklisted,
+    carried_controller_with, carried_device, charge_room, clamp_priority, clamp_stored_energy,
+    comparator_strength, created_dust, creation_particles, format_player_store,
+    format_server_config, format_wireless_store, gap_after, is_player_super_admin,
+    item_blacklisted, keeps_chunk_loaded, may_join_network, may_set_super_admin,
+    network_refusal_line, parse_player_store, parse_server_config, parse_wireless_store,
+    plan_cycle, plug_pull, point_push, pull_cap, storage_config_source, storage_item_buffer,
+    summed_energy, wipe_preserves_energy, wireless_demand, wireless_phase, wireless_player_slots,
 };
 
 /// The five devices (`RegistryBlocks` in the jar): a plug, a point and the three storages.
@@ -1117,6 +1118,7 @@ fn subcommand(literals: &[String]) -> Option<Subcommand> {
         "network" => Some(Subcommand::Network),
         "priority" => Some(Subcommand::Priority),
         "wireless" => Some(Subcommand::Wireless),
+        "superadmin" => Some(Subcommand::Superadmin),
         _ => None,
     }
 }
@@ -1134,6 +1136,9 @@ enum Subcommand {
     Priority,
     /// Set the caller's own wireless network/mode (upstream's client packet).
     Wireless,
+    /// Toggle super admin for the caller or a named player (upstream's
+    /// `/fluxnetworks superadmin`, slice 14).
+    Superadmin,
 }
 
 /// Positions queued for this tick's network pass, by level.
@@ -1201,41 +1206,122 @@ fn set_limiter(level: LevelRef, network: i32, value: i32) {
         .set((level, network), value);
 }
 
-/// Per-player joined networks (slice 13): the distinct network ids
-/// each player has put a device on through `/fluxnetworks network`
-/// this session — the count `maximumPerPlayer` caps, standing in for
-/// upstream's owned-networks count at creation
-/// (`FluxNetworkData.java:119-123`; this port has no network records,
-/// deviation 1 in notes.md). In-memory like the limiter and cleared
-/// with the world; a forgotten player starts from an empty set.
-/// FIFO-bounded by player, exactly as the wireless table is.
-const JOINED_PLAYER_CAP: usize = 256;
+/// Per-player persisted records (slice 14): the super-admin flag and
+/// the joined networks — the two per-player facts `FluxPlayerData`
+/// carries upstream (`:19-21`, serialized `:71-84`), here in one
+/// save-file record each, exactly as the wireless setting below rides
+/// its own file (slice 8). The joined set is the count
+/// `maximumPerPlayer` caps (slice 13, standing in for the
+/// owned-networks count at creation, `FluxNetworkData.java:119-123`;
+/// this port has no network records, deviation 1 in notes.md) — since
+/// this slice it persists with the flag instead of clearing with the
+/// world, so a relaunch keeps both. FIFO-bounded by player, exactly
+/// as the wireless table is.
+const PLAYER_CAP: usize = 256;
 
-static JOINED_NETWORKS: Mutex<Vec<(u128, Vec<i32>)>> = Mutex::new(Vec::new());
+/// The persisted records' file inside the save's mod-data folder
+/// (`<save>/horizon-mod-data/fluxnetworks/players.tsv`, the slice-8
+/// wireless route).
+const PLAYER_STORE_FILE: &str = "players.tsv";
 
-fn joined_networks(player: u128) -> Vec<i32> {
-    JOINED_NETWORKS
+static PLAYER_STORE: Mutex<Vec<(u128, PlayerRecord)>> = Mutex::new(Vec::new());
+
+/// One player's record, or the never-configured default (flag unset,
+/// nothing joined).
+fn player_record(player: u128) -> PlayerRecord {
+    PLAYER_STORE
         .lock()
-        .expect("the joined-networks lock is held for one read")
+        .expect("the player-store lock is held for one read")
         .iter()
         .find(|(uuid, _)| *uuid == player)
-        .map_or_else(Vec::new, |(_, networks)| networks.clone())
+        .map_or_else(PlayerRecord::default, |(_, record)| record.clone())
 }
 
-fn note_joined_network(player: u128, network: i32) {
-    let mut joined = JOINED_NETWORKS
+/// Mutate one player's record (creating it, FIFO-evicting the oldest
+/// player past the cap); returns whether `apply` changed it.
+fn mutate_player_record(player: u128, apply: impl FnOnce(&mut PlayerRecord) -> bool) -> bool {
+    let mut store = PLAYER_STORE
         .lock()
-        .expect("the joined-networks lock is held for one write");
-    if let Some((_, networks)) = joined.iter_mut().find(|(uuid, _)| *uuid == player) {
-        if !networks.contains(&network) {
-            networks.push(network);
-        }
+        .expect("the player-store lock is held for one write");
+    if let Some((_, record)) = store.iter_mut().find(|(uuid, _)| *uuid == player) {
+        return apply(record);
+    }
+    if store.len() >= PLAYER_CAP {
+        store.remove(0);
+    }
+    let mut record = PlayerRecord::default();
+    let changed = apply(&mut record);
+    store.push((player, record));
+    changed
+}
+
+fn joined_networks(player: u128) -> Vec<i32> {
+    player_record(player).joined
+}
+
+/// Record a join; returns whether the set grew (the caller persists
+/// the store on a grow, as the wireless command persists its setting).
+fn note_joined_network(player: u128, network: i32) -> bool {
+    mutate_player_record(player, |record| record.note_joined(network))
+}
+
+/// Set the super-admin flag; returns whether it changed (upstream's
+/// `setSuperAdmin` answer, `FluxPlayerData.java:27-33`).
+fn set_super_admin_flag(player: u128, flag: bool) -> bool {
+    mutate_player_record(player, |record| {
+        let changed = record.super_admin != flag;
+        record.super_admin = flag;
+        changed
+    })
+}
+
+/// The whole player table as a UUID-ordered map, for the store file.
+fn player_snapshot() -> BTreeMap<u128, PlayerRecord> {
+    PLAYER_STORE
+        .lock()
+        .expect("the player-store lock is held for one snapshot")
+        .iter()
+        .cloned()
+        .collect()
+}
+
+/// Replace the player table with a loaded store's records (UUID
+/// order), dropping the oldest beyond the cap exactly as live writes
+/// evict.
+fn replace_player_records(records: BTreeMap<u128, PlayerRecord>) {
+    let mut table = PLAYER_STORE
+        .lock()
+        .expect("the player-store lock is held for one replace");
+    table.clear();
+    table.extend(records);
+    while table.len() > PLAYER_CAP {
+        table.remove(0);
+    }
+}
+
+/// Load this world's persisted player records. A missing, unreadable
+/// or malformed file is an empty table, never a failed world open
+/// (the wireless store rule).
+fn load_player_store(host: &dyn ServerHost) -> BTreeMap<u128, PlayerRecord> {
+    let Ok(path) = ConfigPath::new(PLAYER_STORE_FILE) else {
+        return BTreeMap::new();
+    };
+    match host.world_data_files().read(&path) {
+        Ok(bytes) => parse_player_store(&String::from_utf8_lossy(&bytes)),
+        Err(_) => BTreeMap::new(),
+    }
+}
+
+/// Write the player table to this world's store file, replacing its
+/// bytes at once. A refused write keeps the in-memory table; the next
+/// flush retries (the wireless store rule).
+fn save_player_store(host: &dyn ServerHost) {
+    let Ok(path) = ConfigPath::new(PLAYER_STORE_FILE) else {
         return;
-    }
-    if joined.len() >= JOINED_PLAYER_CAP {
-        joined.remove(0);
-    }
-    joined.push((player, vec![network]));
+    };
+    let _ = host
+        .world_data_files()
+        .write(&path, format_player_store(&player_snapshot()).as_bytes());
 }
 
 /// Per-player wireless settings (`FluxPlayerData`'s stand-in): what network
@@ -1547,11 +1633,16 @@ fn reconcile_chunk_tickets(
     }
 }
 
-/// The five usages `/fluxnetworks` declares. Four are administrative: each reads or writes a
+/// The seven usages `/fluxnetworks` declares. Four are administrative: each reads or writes a
 /// device at coordinates the caller chooses, so they are operator diagnostics (level 2), not
 /// gameplay. Upstream's own control surface is its configurator GUI, which is not ported.
-/// The fifth, `wireless`, sets only the caller's own wireless network/mode (upstream's
-/// client packet), so it is self-service at level 0.
+/// `wireless` sets only the caller's own wireless network/mode (upstream's
+/// client packet), and the self form of `superadmin` toggles only the caller's
+/// own flag (upstream's command self-branch and GUI packet), so both are
+/// self-service at level 0 — the handler enforces who may toggle. The
+/// set-others form of `superadmin` names another player, so it registers
+/// behind the dispatcher at level 3 (upstream's body gate for others is
+/// `hasPermission(3)`, `FluxCommands.java:48`).
 fn declare_commands(commands: &mut Vec<Command>) {
     commands.push(Command::op("fluxnetworks info <pos:block_pos>", 2));
     commands.push(Command::op(
@@ -1568,6 +1659,11 @@ fn declare_commands(commands: &mut Vec<Command>) {
     ));
     commands.push(Command::new(
         "fluxnetworks wireless <network:integer> <mode:integer>",
+    ));
+    commands.push(Command::new("fluxnetworks superadmin <enable:word>"));
+    commands.push(Command::op(
+        "fluxnetworks superadmin <target:word> <enable:word>",
+        3,
     ));
 }
 
@@ -1795,8 +1891,10 @@ impl Hooks for Mod {
                 // this port has no network records, so its join command
                 // is the creation surface and a new id is refused once
                 // the acting player's joined set reaches
-                // `maximumPerPlayer` (super admins bypass — the
-                // level-derived stand-in in `runtime::is_super_admin`).
+                // `maximumPerPlayer`. Super admins bypass (slice 14):
+                // the persisted flag, as upstream reads it
+                // (`FluxPlayerData.java:62-67`) — the permission level
+                // only gates activating the flag, never bypasses live.
                 if member_at(host, level, pos).is_none() {
                     feedback(host, NO_DEVICE);
                     return Flow::Cancel;
@@ -1805,10 +1903,9 @@ impl Hooks for Mod {
                     && let Some(player) = host.players().acting_player()
                 {
                     let config = server_config_snapshot();
-                    let super_admin = is_super_admin(
+                    let super_admin = is_player_super_admin(
                         config.networks.enable_super_admin,
-                        config.networks.super_admin_required_permission,
-                        player.permission_level(&*host),
+                        player_record(player.uuid()).super_admin,
                     );
                     let joined = joined_networks(player.uuid());
                     if !may_join_network(
@@ -1827,8 +1924,12 @@ impl Hooks for Mod {
                 if set_device_int(host, level, pos, "network_id", id) {
                     if id != INVALID_NETWORK
                         && let Some(player) = host.players().acting_player()
+                        && note_joined_network(player.uuid(), id)
                     {
-                        note_joined_network(player.uuid(), id);
+                        // Persist at once (slice 14): the joined set
+                        // must survive a relaunch, as the wireless
+                        // setting does (slice 8).
+                        save_player_store(&*host);
                     }
                     feedback(host, &format!("Network id set to {id}."));
                 } else {
@@ -1871,6 +1972,110 @@ impl Hooks for Mod {
                     host,
                     &format!("Wireless charging set to network {network} mode {mode}."),
                 );
+            }
+            Subcommand::Superadmin => {
+                // Upstream's `/fluxnetworks superadmin` (slice 14):
+                // toggle the persisted flag, for the caller (the
+                // command's self-branch and the GUI packet's rule) or,
+                // behind the level-3 registration, for a named player
+                // (the command's others-branch, `FluxCommands.java:48`).
+                let Some(enable) =
+                    word_argument(event.command.argument("enable")).and_then(|word| match word {
+                        "on" | "true" | "1" => Some(true),
+                        "off" | "false" | "0" => Some(false),
+                        _ => None,
+                    })
+                else {
+                    feedback(host, "Usage: /fluxnetworks superadmin [target] <on|off>");
+                    return Flow::Cancel;
+                };
+                let config = server_config_snapshot();
+                let acting = host.players().acting_player();
+                let (target_uuid, target_level, is_self, source_level) =
+                    match word_argument(event.command.argument("target")) {
+                        None => {
+                            let Some(player) = acting else {
+                                feedback(
+                                    host,
+                                    "Super admin settings are the player's own; use chat.",
+                                );
+                                return Flow::Cancel;
+                            };
+                            let level = player.permission_level(&*host);
+                            (player.uuid(), level, true, level)
+                        }
+                        Some(name) => {
+                            let Some(target) = host
+                                .players()
+                                .server_players()
+                                .into_iter()
+                                .find(|player| player.name(&*host).as_deref() == Some(name))
+                            else {
+                                feedback(host, &format!("No player named {name} is online."));
+                                return Flow::Cancel;
+                            };
+                            let (source_uuid, source_level) = match acting {
+                                // A console source has every permission
+                                // upstream (`hasPermission`), so it
+                                // reads as level 4 here.
+                                Some(player) => {
+                                    (Some(player.uuid()), player.permission_level(&*host))
+                                }
+                                None => (None, Some(4)),
+                            };
+                            let target_uuid = target.uuid();
+                            (
+                                target_uuid,
+                                target.permission_level(&*host),
+                                source_uuid == Some(target_uuid),
+                                source_level,
+                            )
+                        }
+                    };
+                let current_flag = player_record(target_uuid).super_admin;
+                if !may_set_super_admin(
+                    current_flag,
+                    config.networks.enable_super_admin,
+                    config.networks.super_admin_required_permission,
+                    target_level,
+                    source_level,
+                    is_self,
+                ) {
+                    let shown = target_level
+                        .map_or_else(|| "unavailable".to_string(), |level| level.to_string());
+                    feedback(
+                        host,
+                        &format!(
+                            "Super admin status refused: permission level {shown} does not \
+                             meet superAdminRequiredPermission {}.",
+                            config.networks.super_admin_required_permission
+                        ),
+                    );
+                    return Flow::Cancel;
+                }
+                if set_super_admin_flag(target_uuid, enable) {
+                    // Persist at once (slice 14, the slice-8 route):
+                    // the flag must survive a relaunch no command
+                    // re-issues.
+                    save_player_store(&*host);
+                    feedback(
+                        host,
+                        if enable {
+                            SUPERADMIN_ON_LINE
+                        } else {
+                            SUPERADMIN_OFF_LINE
+                        },
+                    );
+                } else {
+                    feedback(
+                        host,
+                        if enable {
+                            "You are already a network super admin."
+                        } else {
+                            "You are not a network super admin."
+                        },
+                    );
+                }
             }
         }
         Flow::Cancel
@@ -2058,6 +2263,9 @@ impl Hooks for Mod {
     /// the player data in that save.
     fn server_started(&self, host: &mut dyn ServerHost, _event: &mut ServerStartedEvent) {
         replace_wireless_settings(load_wireless_store(&*host));
+        // Slice 14: the super-admin flags and joined sets load with
+        // the wireless settings, replaced never merged.
+        replace_player_records(load_player_store(&*host));
     }
 
     /// The server begins teardown (worlds still loaded): flush the
@@ -2065,6 +2273,7 @@ impl Hooks for Mod {
     /// command already wrote every change, so this only repeats it.
     fn server_stopping(&self, host: &mut dyn ServerHost, _event: &mut ServerStoppingEvent) {
         save_wireless_store(&*host);
+        save_player_store(&*host);
     }
 
     /// A world opened or closed: the queued positions and the last cycle's requests are per world.
@@ -2079,10 +2288,6 @@ impl Hooks for Mod {
         LIMITER
             .lock()
             .expect("the limiter lock is held for one clear")
-            .clear();
-        JOINED_NETWORKS
-            .lock()
-            .expect("the joined-networks lock is held for one clear")
             .clear();
         CONTROLLER_DESIRED
             .lock()
@@ -2099,15 +2304,24 @@ impl Hooks for Mod {
         match event.phase {
             WorldPhase::WorldCloseFinal | WorldPhase::WorldCloseFailed => {
                 save_wireless_store(&*host);
+                save_player_store(&*host);
                 WIRELESS_SETTINGS
                     .lock()
                     .expect("the wireless lock is held for one clear")
+                    .clear();
+                PLAYER_STORE
+                    .lock()
+                    .expect("the player-store lock is held for one clear")
                     .clear();
             }
             WorldPhase::WorldOpenFailed => {
                 WIRELESS_SETTINGS
                     .lock()
                     .expect("the wireless lock is held for one clear")
+                    .clear();
+                PLAYER_STORE
+                    .lock()
+                    .expect("the player-store lock is held for one clear")
                     .clear();
             }
             _ => {}
@@ -2880,6 +3094,13 @@ fn integer_argument(value: Option<&CommandArgumentValue>) -> Option<i32> {
     }
 }
 
+fn word_argument(value: Option<&CommandArgumentValue>) -> Option<&str> {
+    match value? {
+        CommandArgumentValue::String(word) => Some(word),
+        _ => None,
+    }
+}
+
 fn feedback(host: &mut dyn ServerHost, line: &str) {
     let _ = host.commands().feedback(Text::literal(line));
 }
@@ -3054,17 +3275,26 @@ mod tests {
     fn the_device_commands_are_operator_only() {
         let mut commands = Vec::new();
         declare_commands(&mut commands);
-        assert_eq!(commands.len(), 5, "every usage is declared");
+        assert_eq!(commands.len(), 7, "every usage is declared");
         for command in &commands {
             assert!(
                 command.usage.starts_with("fluxnetworks "),
                 "{} is this mod's",
                 command.usage
             );
-            if command.usage.contains("wireless") {
+            if command.usage.contains("superadmin <target") {
+                assert_eq!(
+                    command.level, 3,
+                    "{} sets another player's flag: level 3, upstream's \
+                     others-branch gate (FluxCommands.java:48)",
+                    command.usage
+                );
+            } else if command.usage.contains("wireless")
+                || command.usage.contains("superadmin <enable")
+            {
                 assert_eq!(
                     command.level, 0,
-                    "{} sets only the caller's own wireless setting",
+                    "{} sets only the caller's own setting",
                     command.usage
                 );
             } else {
@@ -3116,10 +3346,28 @@ mod tests {
         assert_eq!(joined_networks(PLAYER), vec![901, 902]);
         assert_eq!(joined_networks(OTHER), vec![901]);
         assert!(joined_networks(0xf17e_0003).is_empty());
-        JOINED_NETWORKS
+        PLAYER_STORE
             .lock()
-            .expect("the joined-networks lock is held for one cleanup")
+            .expect("the player-store lock is held for one cleanup")
             .retain(|(uuid, _)| *uuid != PLAYER && *uuid != OTHER);
+    }
+
+    /// Slice 14: the flag setter answers whether the value changed
+    /// (upstream's `setSuperAdmin`, `FluxPlayerData.java:27-33`) — the
+    /// activation reply is sent only on a change.
+    #[test]
+    fn the_flag_setter_reports_only_changes() {
+        const PLAYER: u128 = 0xf17e_0004;
+        assert!(!player_record(PLAYER).super_admin);
+        assert!(set_super_admin_flag(PLAYER, true));
+        assert!(!set_super_admin_flag(PLAYER, true));
+        assert!(player_record(PLAYER).super_admin);
+        assert!(set_super_admin_flag(PLAYER, false));
+        assert!(!set_super_admin_flag(PLAYER, false));
+        PLAYER_STORE
+            .lock()
+            .expect("the player-store lock is held for one cleanup")
+            .retain(|(uuid, _)| *uuid != PLAYER);
     }
 
     #[test]
