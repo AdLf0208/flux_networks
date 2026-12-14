@@ -2520,20 +2520,231 @@ Skills: superpowers/using-superpowers, writing-plans, test-driven-development, s
 Package: `fluxnetworks.hmod`, **180,585 B**, sha256
 `8979f7126994f01e45de1e415eeb2bc83f9b1e53467131394b01a1e69fc5e47d`.
 
+## Slice 12 — `enableChunkLoading`: a joined plug holds its chunk (0.2.13)
+
+**Pin:** Horizon `11cd4438f756aa5ed1fb90802dfde0cf7a9e38be` + horizon-mixins
+`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`, `package_format` 6, `content_api` "0.2".
+**Version 0.2.13.** Class `content`, tier `machines`, licence MIT rank 0, unchanged.
+No publishing in this slice (0.2.12 was just published, PR #2096; the
+orchestrator appends any bump onto the retained PR).
+
+### Gate first (jar semantics + pin ticket surface, before any edit)
+
+Evidence: `ports/_shared/evidence/fluxnetworks/chunkloading/gate.md` (and
+`slot-status-start.log`: no flux job, no orphan lease). Jar
+`FluxNetworks-1.21.1-8.0.0.jar`: `FluxConfig$Server.class` strings name
+section `general`, key `enableChunkLoading` ("Allows flux devices to
+enable chunk loading."). Upstream (`SonarSonic/Flux-Networks` 1.21 @
+`ea8b6e0cf708098ab2f02bf5c3d5c1f0ed2a1f5f`, shallow clone read this slice,
+deleted after the gate): `define("enableChunkLoading", true)`
+(`FluxConfig.java:214-217`, the last `[general]` key), copied to the
+static in `Server.load()` (`:270`). Which devices: every
+`TileFluxDevice` except storages — both live call sites carry
+`!getDeviceType().isStorage()` (`TileFluxDevice.java:357-363` settings
+apply and `:477-485` legacy packet path). Load timing: a device holds
+its chunk only when its persisted `forced_loading` flag is set (GUI
+toggle, `GuiFluxDeviceHome.java:151-154`), through the NeoForge
+`TicketController` `fluxnetworks:device`
+(`FluxChunkLoading.java:11`), `forceChunk(..., load, true)`. Validation
+(`FluxChunkLoading.java:13-38`): key off removes ALL tickets; on, a
+ticket stays only while its owner still holds a device. Unload on
+remove: `setRemoved()` releases the ticket synchronously (`:112-125`).
+Pin per part at 11cd443: `Registrar::register_ticket_controller(name,
+validates)` + `ChunkRef::set_mod_forced(host, controller,
+TicketOwner::Block(pos), forced, natural_spawning)` (the
+`TicketController.forceChunk` twin: chunk forced, entity ticking, saved
+under the controller id), `validate_tickets` +
+`TicketValidation::{block_tickets, remove_block_tickets}` (the
+`LoadingValidationCallback` analogue), and the slices-9-11 mid-run
+`config_reloading` route for the key itself. `chunk_load`/`chunk_unload`
+exist as listen notices only — the ticket, not a hook answer, is the
+holding mechanism at this pin. Nothing the brief's minimum needs is
+`blocked(<symbol>)`; the per-device GUI toggle is the one part not
+ported (deviation 1). Declared-buffer `blocked(...)` rows from slice 11
+stand unchanged and were not retried.
+
+### What changed
+
+| File | Change |
+|---|---|
+| `src/runtime.rs` | `CHUNK_LOADING_ENABLED`, `ServerConfig::enable_chunk_loading` (default true), parsed/formatted under `[general]` (`enableChunkLoading`, unreadable keeps default), `keeps_chunk_loaded(kind, network, enabled)` (joined + non-storage + key on) — 2 tests |
+| `src/lib.rs` | ticket controller `device` registered with validation in `register`; `HELD_CHUNKS` bookkeeping + `plan_chunk_holds`/`reconcile_chunk_tickets`/`set_chunk_ticket` in the level pass (hold qualifying members, release the rest, natural spawning forced as upstream); `validate_tickets` hook (key off removes all, else keeps tickets whose owner still qualifies) — 2 glue tests |
+| `tools/e2e.sh` | seeded config gains `enableChunkLoading = true`; `rewrite_server_config` gains the chunkloading argument; CH0-CH3 phases after EC2 (far rig in one chunk, unlinked off-rig differential, mid-run false release, restore) |
+| `horizon-mod.toml`, `Cargo.toml` | 0.2.12 -> **0.2.13** (description names the chunk switch) |
+
+### TDD and ladder
+
+Runtime red first: the new rules failed to compile (14 errors,
+`red-test.log`, TEST_EXIT:101, forwarded), then green after the first
+glue pass except one exhaustive `ServerConfig` test literal
+(`test.log` kept: missing `enable_chunk_loading` field), fixed, then
+green. Final bytes: **92 passed** (was 88), clippy `-D warnings` clean
+(forwarded, `final-test-clippy.log`, TEST_CLIPPY_EXIT:0 on the formatted
+bytes; the first clippy attempt passed `--locked`, which the remote
+sync refuses for want of a lockfile — `clippy-locked.log` keeps that
+failure, CLIPPY_LOCKED_EXIT:101, the rerun without it is clean).
+Fmt: the forwarded `cargo fmt --check` failed
+(`fmt-check-forwarded.log`, FMT_EXIT:1), so `cargo fmt` ran as one
+direct local run (slices 5-11 precedent, `fmt-direct.log`), then the
+forwarded `--check` passed (FMT_EXIT:0, `fmt-recheck.log`); test+clippy
+re-ran forwarded on the formatted bytes. Package built twice
+byte-identical in one local lease and delivered to the port root:
+**184,907 B**, sha256
+`9fac56146871e06e68b25e327e9df92c992aa68d82f1388816601c030f86d773`, 135
+entries, no packed `Cargo.lock` (`sdk-build2.log`, BUILD2_EXIT:0 +
+CMP_OK). `check` exit 0 (forwarded) and `fits` against the pin build
+exit 0 (`11cd443 made for`, `check-fits-forwarded.log`); fits against
+the floating `nightly` name exits 2 (no SDK under that channel name,
+`fits-nightly.log`) — the pin fits line is this slice's gate.
+Carry `--check` shows only the 7 known loot DIFFs (`carry-check.log`,
+CARRY_EXIT:0). Routing per step: `BUILD_LOCAL` unset forwarded first
+for test/clippy/fmt-check/check/fits; the two package builds local
+because a forwarded build lands in the remote `target/` and does not
+pull the `.hmod` back (measured slice 4); `cargo fmt` itself direct
+local only after the forwarded FMT_EXIT:1 (above); launcher build and
+e2e legs local on the launcher export (`~/.cache/horizon-e2e`,
+native-11cd443-231717432c83); check/fits ran with `HORIZON_SDK_BASE`
+exported to the 11cd443 channel.
+
+### Harness iterations (recorded, not hidden)
+
+Three main-leg attempts. Attempt 1 (`e2e-launcher.log` overwritten by
+the pass; its CH1 lines quoted in the session log) failed its far
+transfer window: the rig, joined at t~2275 with the player then
+travelling ~300 ticks, drained itself dry (source 0, receiver
+16,000,000 FE exact by t=2585) before the window opened — the chunk
+plainly held (the far device line read exact), but nothing was left to
+move. The point now stays unlinked until CH1 joins it from the arena.
+Attempt 2 failed at WP1 (`e2e-launcher-flake-wp1.log`): the wireless
+answer was crowded out of the 12-line chat window under slot
+contention (a pre-existing harness race; the product bytes are the same
+ones that passed WP1 in attempt 1). Attempt 3 passed first run.
+
+### In-game proof (launcher-built game, native-11cd443-231717432c83)
+
+Evidence `ports/_shared/evidence/fluxnetworks/chunkloading/`
+(copies in `ports/_shared/evidence/fluxnetworks-e2e/e2e-chunkloading-*.log`):
+main leg **PASS + EXIT:0**, unmodded control **FAIL + EXIT:1**
+(`the redstone was not consumed (8 left)`), `SELFTEST=1` **FAIL +
+EXIT:1**. Verbatim CH lines:
+
+```
+  off-rig plug near: Flux Plug at 502,100,0: 0/800000 FE (comparator 0, network none, limit 800000 FE/t, priority 0, t=2516)
+  joined plug from far: Flux Plug at 402,100,0: 0/800000 FE (comparator 0, network 88, limit 800000 FE/t, priority 0, t=2672)
+  source from far: Flux Storage at 401,100,0: 12640000/16000000 FE (comparator 12, network 88, limit 120000 FE/t, priority -1000000, t=2706) -> Flux Storage at 401,100,0: 3760000/16000000 FE (comparator 4, network 88, limit 120000 FE/t, priority -1000000, t=2780)
+  receiver from far: Flux Storage at 405,100,0: 4200000/16000000 FE (comparator 4, network 89, limit 120000 FE/t, priority -1000000, t=2713) -> Flux Storage at 405,100,0: 13080000/16000000 FE (comparator 12, network 89, limit 120000 FE/t, priority -1000000, t=2787)
+  far transfer: source -8880000 FE in 74 ticks; receiver +8880000 FE in 74 ticks
+  off-rig plug from far: No Flux Networks device there.
+CHUNKLOADING: with enableChunkLoading=true reloaded, a joined plug 400 blocks away still read its exact device line (network 88, parsed) from the arena and its rig kept transferring at the herculean 120000 FE/t over both far windows, while the unlinked off-rig plug in another far chunk read exactly 'No Flux Networks device there.' (its chunk unloaded)
+  joined plug after the false reload: No Flux Networks device there.
+CHUNKLOADING-RELEASE: with enableChunkLoading=false reloaded mid-run, the held plug's ticket released at the next level pass and its whole chunk unloaded (plug and source both read exactly 'No Flux Networks device there.' parsed, from far)
+  joined plug from far again: Flux Plug at 402,100,0: 0/800000 FE (comparator 0, network 88, limit 800000 FE/t, priority 0, t=3266)
+  off-rig plug from far again: No Flux Networks device there.
+CHUNKLOADING-RESTORED: restoring enableChunkLoading=true mid-run re-held the joined plug's chunk (exact device line, network 88, from far again) while the unlinked off-rig chunk stayed unloaded exact
+```
+
+CH1 joins the point from the arena (~400 blocks away) and measures
+both windows at exactly 120,000 FE/t (8,880,000 FE in 74 ticks on both
+sides, parsed `t=`), with no player in render range of the rig chunk;
+the unlinked off-rig plug in its own far chunk reads the exact
+no-device line in the same run. CH2 reloads `enableChunkLoading =
+false` mid-run: the held device keeps ticking its chunk until the next
+pass releases the ticket, then plug and source both read exact
+no-device from far. CH3 restores `true`: the re-held plug reads its
+exact line from far again. FR1/FR2, IB1/IB2, EC0-EC2, BL1/BL2,
+WP1-WP3, WC1/WC2, WS1-WS3, CB1-CB2, BK1-BK4, the recipetypes legs and
+the transfer legs are green in the same run. The SELFTEST leg flips
+at the slice-2 stone-base assertion (script order), as in slices
+3-11; CH1, CH2 and CH3 each carry their own inverted-loaded-read
+expectation behind it.
+
+### Coverage (the `[general]` family, per part)
+
+| Family | State | Where |
+|---|---|---|
+| `enableChunkLoading` key (default true, parse/unreadable rules, default text) | **unit-tested** | `enable_chunk_loading_defaults_on` (92 tests) |
+| joined plug holds its chunk out of render range, still transferring | **tested** | CH1: exact far device line (network 88 parsed) + exactly 120000 FE/t over both far windows |
+| unlinked off-rig chunk unloads (differential, same run) | **tested** | CH1/CH3: off-rig plug reads exactly `No Flux Networks device there.` from far |
+| mid-run `false` releases the held chunk | **tested** | CH2: plug and source both exact no-device reads after the reload |
+| restore `true` re-holds | **tested** | CH3: exact far device line again |
+| point / controller hold their chunks | **unit-tested path** | `keeps_chunk_loaded` + the plan test; the CH rig's point stands in the plug's chunk, so its own ticket is not isolated in game |
+| storage never holds (`!isStorage()`) | **unit-tested** | `a_joined_non_storage_device_holds_its_chunk_only_while_loading_is_on`; the rig storages share the plug's chunk in game, so no storage-only chunk is observed unloaded |
+| ticket validation on world load | **same code path, not isolated** | `validate_tickets` implements upstream's shape; WP1-WP3 relaunch legs run over saved worlds with it live, but no leg breaks a device, saves, and reloads to watch a stale ticket drop |
+| unload-on-remove (broken device's ticket) | **same mechanism, not isolated in game** | the level pass releases a position that stops qualifying; BK legs break devices near the player (chunk loaded anyway), so the release itself is not observed there |
+| declared block buffers (`block_energy` capacity/max_insert/max_extract) | `blocked(DefaultCapabilitiesRegistrar::block_energy)` | slice-11 row, unchanged |
+| storage item buffers (`ITEM_ENERGY` registration), crafting payload clamp | `blocked(item-energy registration)` | slice-11 row, unchanged |
+| other `FluxConfig` keys (`[networks]`, super-admin, OneProbe, …) | **not ported** | deviation 4 below; the next slice gates on the `[networks]` section |
+| curios slots | `blocked(no-curio-surface)` | unchanged row |
+
+### Deviations
+
+1. **Joining is the keep-loaded trigger; upstream asks for a per-device
+   GUI toggle on top.** Upstream holds a chunk only when the device's
+   persisted `forced_loading` flag is set from the configurator
+   (`TileFluxDevice.java:357-363`); a freshly joined device holds
+   nothing until toggled. This port has no GUI (slice 1 deviation 2),
+   so the brief's joined-plug minimum stands in: every joined plug,
+   point or controller holds its chunk while the key is on, and there
+   is no per-device opt-out. The global key gates both shapes
+   identically, and storages are excluded in both.
+2. **Release lands one pass after the cause.** Upstream's
+   `setRemoved()` releases synchronously; here a broken, unlinked or
+   config-released device's ticket is dropped at the next
+   `level_tick_post` pass that sees its level (the device stops
+   queuing, so the plan drops it), and `validate_tickets` cleans
+   anything a saved world carries past a restart. One tick of latency,
+   no observable energy difference.
+3. **Natural spawning is forced**, as at both upstream call sites
+   (`forceChunk(..., true)`): while held, the chunk joins the pin's
+   spawning area exactly as a NeoForge-forced chunk does upstream.
+4. **The live table now reads both `[general]` keys.** Slice 11's
+   deviation 1 is superseded in part: `[general]`, `[blacklist]` and
+   `[energy]` are read; the remaining keys (`[networks]`
+   `maximumPerPlayer`/super-admin, the Common/Client OneProbe keys)
+   stay hard-coded or unported.
+5. **The static starts chunkloading-on** (the upstream default), so no
+   tick before `config_loading` can read the wrong gate; only the
+   blacklist lists still start empty until the load (slice 9
+   deviation 5 carried). Reload proof is behavioural as in slices
+   10-11: CH1->CH2->CH3 flips the far reads both ways after the
+   harness waits out the one-second poll.
+
+### Changelog for 0.2.13
+
+> Chunk loading lands: with general enableChunkLoading (default true)
+> in config/fluxnetworks-server.toml, a joined plug, point or
+> controller holds its chunk loaded through this mod's own ticket
+> controller (storages never hold one, as upstream), so a far rig
+> keeps working with no player in range, and turning the key off
+> mid-run releases every held chunk. Proven in game: a joined plug 400
+> blocks away read its exact device line from the arena and its rig
+> carried exactly 120000 FE/t over both far windows while an unlinked
+> off-rig chunk unloaded (exact no-device read), a mid-run false
+> reload released the held chunk (plug and source exact no-device),
+> and restoring true re-held it. Package 184907 B, sha256
+> 9fac56146871e06e68b25e327e9df92c992aa68d82f1388816601c030f86d773,
+> check and fits (pin) exit 0, verify-sdk-package 1/1, 92 tests.
+
+Skills: superpowers/using-superpowers, writing-plans, test-driven-development, systematic-debugging, verification-before-completion; BeautifulRust/rust-best-practices, rust-review
+
+Package: `fluxnetworks.hmod`, **184,907 B**, sha256
+`9fac56146871e06e68b25e327e9df92c992aa68d82f1388816601c030f86d773`.
+
 ## Next slice
 
-Gate `enableChunkLoading` (`FluxConfig.java:214-217`, `[general]`,
-default `true`) — the last `[general]` key — against the pin's
-chunk-load surface at 11cd443 (`chunk_load`/`chunk_unload` hooks and
-any keep-loaded helper), *before* any edit: upstream lets a joined
-device hold its chunk loaded (`FluxConfig.enableChunkLoading`), and
-this port has no chunk-loading behaviour at all (slice 1 deviation 5).
-Parts the pin cannot express become `blocked(<symbol>)` rows, not
-fakes; the config read itself rides the slice-9/10/11 live table.
-It fits the `machines` tier: device lifecycle at the level tick, no
-new hook class beyond the chunk surface the gate names. In-game
-assertion: with the key seeded `true`, move the player out of render
-range of a joined plug's chunk and assert the chunk (and its device)
-stays loaded/working (a second rig on a device whose chunk loading is
-off unloads), parsed from `ctl` state/block reads; `false` reloaded
-mid-run releases it; SELFTEST inverting the loaded read.
+Gate the `[networks]` section (`FluxConfig.java:185-207`:
+`maximumPerPlayer` default 5, `enableSuperAdmin`, 
+`superAdminRequiredPermission`) — the last unread Server section —
+against the pin at 11cd443 before any edit: upstream caps how many
+networks one player may own (`FluxNetworkData.java:112-124`, super
+admins bypass), and this port's networks exist as bare ids with no
+owner or creation call (slice 1 deviation 4), so parts the pin or the
+port's surface cannot express become `blocked(<symbol>)` rows, not
+fakes; the config read itself rides the slice-9-12 live table. It
+fits the `machines` tier: one more section on the registered config
+plus the join command's surface, no new hook class. In-game
+assertion: with `maximumPerPlayer = 1` seeded and reloaded mid-run, a
+player's first `/fluxnetworks network 901 <pos>` reads back network
+901 exact, a second join to 902 is refused with the exact reply and
+the device still reads 901 parsed, and restoring `-1` (no limit)
+mid-run lets 902 join; SELFTEST inverting the refused read.

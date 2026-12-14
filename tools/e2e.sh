@@ -98,6 +98,7 @@ rm -f "$SOCK"
 cat > "$XDG_CONFIG_HOME/fluxnetworks-server.toml" <<'CFG'
 [general]
 enableFluxRecipe = true
+enableChunkLoading = true
 [blacklist]
 blockBlacklistStrings = ["minecraft:stone", "fluxnetworks:basic_flux_storage"]
 itemBlackListStrings = [""]
@@ -1350,17 +1351,18 @@ echo "BLACKLIST: with minecraft:stone and fluxnetworks:basic_flux_storage on the
 # the reload landed: a press that must stay inert, then work again; a
 # held basic that must gain exactly 0 listed, then charge unlisted at
 # the proved whole-insert rate with sourceJ's loss exact.
-rewrite_server_config() { # ENABLE ITEMENTRIES [DEFAULTLIMIT]: whole-file rewrite + reload wait
+rewrite_server_config() { # ENABLE ITEMENTRIES [DEFAULTLIMIT] [CHUNKLOADING]: whole-file rewrite + reload wait
     cat > "$XDG_CONFIG_HOME/fluxnetworks-server.toml" <<CFG
 [general]
 enableFluxRecipe = $1
+enableChunkLoading = ${4:-true}
 [blacklist]
 blockBlacklistStrings = ["minecraft:stone", "fluxnetworks:basic_flux_storage"]
 itemBlackListStrings = [$2]
 [energy]
 defaultLimit = ${3:-800000}
 CFG
-    echo "  rewrote server config (enableFluxRecipe=$1 itemBlackListStrings=[$2] defaultLimit=${3:-800000}): $(cat "$XDG_CONFIG_HOME/fluxnetworks-server.toml" | tr '\n' ' ')"
+    echo "  rewrote server config (enableFluxRecipe=$1 itemBlackListStrings=[$2] defaultLimit=${3:-800000} enableChunkLoading=${4:-true}): $(cat "$XDG_CONFIG_HOME/fluxnetworks-server.toml" | tr '\n' ' ')"
     sleep 3
     ctrl wait 60 >/dev/null
 }
@@ -1543,4 +1545,166 @@ if [ "$SELFTEST" = 1 ]; then
 fi
 echo "ENERGYCONFIG: with defaultLimit=400000 reloaded mid-run, a fresh plug read limit 400000 FE/t and a 400000 FE buffer exact (parsed; the unseeded control fresh plug read 800000 exact before), and a gargantuan-to-gargantuan rig through that seeded plug and point carried exactly 400000 FE/t over both measured windows (source loss and receiver gain, parsed t= windows)"
 
-echo "PASS: redstone between bedrock or a flux block and obsidian becomes flux dust on a left-click (a stone base is refused, an empty press does nothing, 576 redstone gives 512 dust and leaves a stack), all seven carried shaped recipes craft with their declared id and count and consume their ingredients (two wrong patterns stay empty), the two storage upgrades and six config wipes craft with their declared ids and counts and consume their ingredients (four wrong patterns stay empty), an unlinked network moved nothing; joined, the plug drained the source at 120,000 FE/t, the network carried it two blocks to the point, the point filled the receiver, FE was conserved, a point on another network carried nothing, a full receiver refused more, breaking a device keeps its energy/settings (loaded 1234567 FE on network 4242 restored exactly, empty plain, wipe kept energy, upgrade summed six carried basics, and a joined controller kept network 4242 config-only through break and place), a player holding a chargeable stack beside a joined controller gained whole item inserts exactly as the source lost them while a foreign-network controller beside them gained nothing, and wireless slot classes charged the non-selected hotbar, armor and off-hand stacks exactly while the selected stack gained nothing under HOT_BAR only, and the wireless setting persisted per world (store line parsed exact, relaunch charged again with no wireless command re-issued, a never-configured fresh-world profile gained exactly 0), and the block blacklist refused a listed basic storage beside a plug (plug gained exactly 0, source unmoved) while the unlisted control beside it drained and filled at exactly 120,000 FE/t with FE conserved, and the mid-run-reloaded config gates held in game (enableFluxRecipe=false left all 8 redstone in the gap and made no dust while restoring true made the press yield exactly 8 again, and basic_flux_storage on itemBlackListStrings held a joined basic at exactly 0 FE while unlisting it charged the same rig at the proved rate with sourceJ's loss exact, and the [energy] defaultLimit seeded mid-run made a fresh plug read limit 400000 FE/t exact (unseeded control 800000 parsed) while a gargantuan-to-gargantuan rig through it carried exactly 400000 FE/t over both measured windows)"
+# ---- slice 12: enableChunkLoading — a joined plug holds its chunk ---------------------------
+# A whole rig in ONE far chunk (x 400-415, z 0-15): a herculean source, the
+# joined plug, a joined point and a herculean receiver, all beside each other,
+# so the plug's ticket holds the storages' chunk too (storages themselves
+# never hold one, upstream's !isStorage()). The differential is an UNLINKED
+# plug in another far chunk (x 496-511): with no ticket its chunk unloads
+# once the player leaves render range, and /fluxnetworks info — a server-side
+# read that refuses unloaded chunks — answers exactly "No Flux Networks
+# device there." while the joined rig's plug still reads its device line
+# (and keeps transferring) from the arena, hundreds of blocks away.
+ch_line=""
+ch_poll_loaded() { # X Y Z: poll info until a device line reads; CH_LINE holds it
+    local tries=0
+    CH_LINE=""
+    while [ $tries -lt 8 ]; do
+        CH_LINE=$(info "$1" "$2" "$3")
+        case "$CH_LINE" in
+            "Flux "*) return 0 ;;
+        esac
+        tries=$((tries + 1))
+        ctrl wait 20 >/dev/null
+    done
+    return 0
+}
+ch_poll_unloaded() { # X Y Z: poll info until the no-device line reads; CH_LINE holds it
+    local tries=0
+    CH_LINE=""
+    while [ $tries -lt 10 ]; do
+        CH_LINE=$(info "$1" "$2" "$3")
+        [ "$CH_LINE" = "No Flux Networks device there." ] && return 0
+        tries=$((tries + 1))
+        ctrl wait 20 >/dev/null
+    done
+    return 0
+}
+
+echo "== CH0: a joined rig in one far chunk and an unlinked off-rig plug in another =="
+rewrite_server_config true '""' 800000 true
+ctrl command "fill 400 99 0 415 99 15 minecraft:stone" >/dev/null
+ctrl command "fill 400 100 0 415 110 15 minecraft:air" >/dev/null
+ctrl tp 408.5 100 8.5 >/dev/null
+ctrl wait 60 >/dev/null
+place 401 100 0 fluxnetworks:herculean_flux_storage
+place 402 100 0 fluxnetworks:flux_plug
+place 404 100 0 fluxnetworks:flux_point
+place 405 100 0 fluxnetworks:herculean_flux_storage
+set_energy 401 100 0 16000000
+join_network 401 100 0 88
+join_network 402 100 0 88
+# The point stays UNLINKED for now: with no point on network 88 nothing
+# transfers, so the rig cannot saturate (16,000,000 FE at 120,000 FE/t is
+# only ~134 ticks) while the harness travels to the off-rig and back.
+# CH1 joins it from the arena, which also proves the far reads and writes
+# both cross the distance. (First CH1 attempt recorded in the notes:
+# the rig drained itself dry during the travel and the far window read
+# source 0 / receiver 16000000 — conserved, but with nothing left to move.)
+join_network 405 100 0 89
+ctrl wait 40 >/dev/null
+ctrl command "fill 496 99 0 511 99 15 minecraft:stone" >/dev/null
+ctrl command "fill 496 100 0 511 110 15 minecraft:air" >/dev/null
+ctrl tp 504.5 100 8.5 >/dev/null
+ctrl wait 60 >/dev/null
+place 501 100 0 fluxnetworks:herculean_flux_storage
+place 502 100 0 fluxnetworks:flux_plug
+set_energy 501 100 0 16000000
+off0_line=$(info 502 100 0)
+echo "  off-rig plug near: $off0_line"
+[ "$(network_of "$off0_line")" = "none" ] || fail "the off-rig plug is not unlinked: $off0_line"
+rig0_line=$(info 402 100 0)
+echo "  rig plug near: $rig0_line"
+[ "$(network_of "$rig0_line")" = "88" ] || fail "the rig plug is not joined to network 88 near: $rig0_line"
+
+echo "== CH1: from the arena (out of render range) the joined rig stays loaded and works; the unlinked off-rig chunk unloads =="
+ctrl tp 0.5 100 3.5 >/dev/null
+ctrl wait 20 >/dev/null
+ctrl wait 120 >/dev/null
+ch_poll_loaded 402 100 0
+ch1_plug="$CH_LINE"
+echo "  joined plug from far: $ch1_plug"
+case "$ch1_plug" in
+    "Flux Plug at 402,100,0:"*) ;;
+    *) fail "the joined plug did not read as a loaded device from far: $ch1_plug" ;;
+esac
+[ "$(network_of "$ch1_plug")" = "88" ] || fail "the far joined plug reads the wrong network: $ch1_plug"
+join_network 404 100 0 88
+ctrl wait 20 >/dev/null
+ch1_src_before=$(info 401 100 0)
+ch1_rcv_before=$(info 405 100 0)
+ctrl wait 60 >/dev/null
+ch1_src_after=$(info 401 100 0)
+ch1_rcv_after=$(info 405 100 0)
+echo "  source from far: $ch1_src_before -> $ch1_src_after"
+echo "  receiver from far: $ch1_rcv_before -> $ch1_rcv_after"
+ch1_src_ticks=$(( $(time_of "$ch1_src_after") - $(time_of "$ch1_src_before") ))
+ch1_moved=$(( $(energy_of "$ch1_src_before") - $(energy_of "$ch1_src_after") ))
+ch1_rcv_ticks=$(( $(time_of "$ch1_rcv_after") - $(time_of "$ch1_rcv_before") ))
+ch1_arrived=$(( $(energy_of "$ch1_rcv_after") - $(energy_of "$ch1_rcv_before") ))
+echo "  far transfer: source -$ch1_moved FE in $ch1_src_ticks ticks; receiver +$ch1_arrived FE in $ch1_rcv_ticks ticks"
+[ "$ch1_moved" -gt 0 ] || fail "the far joined rig moved no energy from its source (its chunk is not ticking)"
+[ "$ch1_arrived" -gt 0 ] || fail "the far joined rig delivered no energy to its receiver"
+[ "$ch1_moved" -le $(( 120000 * ch1_src_ticks )) ] || fail "far source moved $ch1_moved FE in $ch1_src_ticks ticks, faster than the herculean 120000 FE/t"
+[ "$ch1_moved" -ge $(( 120000 * (ch1_src_ticks - 2) )) ] || fail "far source moved $ch1_moved FE in $ch1_src_ticks ticks, slower than the herculean 120000 FE/t"
+[ "$ch1_arrived" -le $(( 120000 * ch1_rcv_ticks )) ] || fail "far receiver gained $ch1_arrived FE in $ch1_rcv_ticks ticks, faster than 120000 FE/t"
+[ "$ch1_arrived" -ge $(( 120000 * (ch1_rcv_ticks - 2) )) ] || fail "far receiver gained $ch1_arrived FE in $ch1_rcv_ticks ticks, slower than 120000 FE/t"
+ch_poll_unloaded 502 100 0
+ch1_off="$CH_LINE"
+echo "  off-rig plug from far: $ch1_off"
+[ "$ch1_off" = "No Flux Networks device there." ] || fail "the unlinked off-rig plug still reads as loaded from far: $ch1_off"
+if [ "$SELFTEST" = 1 ]; then
+    echo "  SELFTEST: expecting the joined plug to read as unloaded from far (this must fail)"
+    [ "$ch1_plug" = "No Flux Networks device there." ] || fail "SELFTEST inverted-loaded-read: the joined plug still read loaded from far, as it should"
+fi
+echo "CHUNKLOADING: with enableChunkLoading=true reloaded, a joined plug 400 blocks away still read its exact device line (network 88, parsed) from the arena and its rig kept transferring at the herculean 120000 FE/t over both far windows, while the unlinked off-rig plug in another far chunk read exactly 'No Flux Networks device there.' (its chunk unloaded)"
+
+echo "== CH2: enableChunkLoading=false reloaded mid-run releases the held chunk =="
+rewrite_server_config true '""' 800000 false
+ch_poll_unloaded 402 100 0
+ch2_plug="$CH_LINE"
+echo "  joined plug after the false reload: $ch2_plug"
+[ "$ch2_plug" = "No Flux Networks device there." ] || fail "the released plug still reads as loaded after enableChunkLoading=false: $ch2_plug"
+ch2_src=$(info 401 100 0)
+echo "  rig source after the false reload: $ch2_src"
+[ "$ch2_src" = "No Flux Networks device there." ] || fail "the rig source chunk did not unload after the release: $ch2_src"
+if [ "$SELFTEST" = 1 ]; then
+    echo "  SELFTEST: expecting the released plug to still read loaded (this must fail)"
+    case "$ch2_plug" in
+        "Flux "*) ;;
+        *) fail "SELFTEST inverted-loaded-read-release: the released plug read unloaded, as it should" ;;
+    esac
+fi
+echo "CHUNKLOADING-RELEASE: with enableChunkLoading=false reloaded mid-run, the held plug's ticket released at the next level pass and its whole chunk unloaded (plug and source both read exactly 'No Flux Networks device there.' parsed, from far)"
+
+echo "== CH3: enableChunkLoading restored true re-holds the chunk =="
+rewrite_server_config true '""' 800000 true
+ctrl tp 408.5 100 8.5 >/dev/null
+ctrl wait 60 >/dev/null
+ch3_near=$(info 402 100 0)
+echo "  joined plug near again: $ch3_near"
+case "$ch3_near" in
+    "Flux Plug at 402,100,0:"*) ;;
+    *) fail "the rig plug did not read near after the restore: $ch3_near" ;;
+esac
+ctrl tp 0.5 100 3.5 >/dev/null
+ctrl wait 20 >/dev/null
+ctrl wait 120 >/dev/null
+ch_poll_loaded 402 100 0
+ch3_plug="$CH_LINE"
+echo "  joined plug from far again: $ch3_plug"
+case "$ch3_plug" in
+    "Flux Plug at 402,100,0:"*) ;;
+    *) fail "the restored joined plug did not stay loaded from far: $ch3_plug" ;;
+esac
+[ "$(network_of "$ch3_plug")" = "88" ] || fail "the restored far plug reads the wrong network: $ch3_plug"
+ch3_off=$(info 502 100 0)
+echo "  off-rig plug from far again: $ch3_off"
+[ "$ch3_off" = "No Flux Networks device there." ] || fail "the off-rig plug read loaded again: $ch3_off"
+if [ "$SELFTEST" = 1 ]; then
+    echo "  SELFTEST: expecting the restored joined plug to read as unloaded from far (this must fail)"
+    [ "$ch3_plug" = "No Flux Networks device there." ] || fail "SELFTEST inverted-loaded-read-restore: the restored plug still read loaded from far, as it should"
+fi
+echo "CHUNKLOADING-RESTORED: restoring enableChunkLoading=true mid-run re-held the joined plug's chunk (exact device line, network 88, from far again) while the unlinked off-rig chunk stayed unloaded exact"
+
+echo "PASS: redstone between bedrock or a flux block and obsidian becomes flux dust on a left-click (a stone base is refused, an empty press does nothing, 576 redstone gives 512 dust and leaves a stack), all seven carried shaped recipes craft with their declared id and count and consume their ingredients (two wrong patterns stay empty), the two storage upgrades and six config wipes craft with their declared ids and counts and consume their ingredients (four wrong patterns stay empty), an unlinked network moved nothing; joined, the plug drained the source at 120,000 FE/t, the network carried it two blocks to the point, the point filled the receiver, FE was conserved, a point on another network carried nothing, a full receiver refused more, breaking a device keeps its energy/settings (loaded 1234567 FE on network 4242 restored exactly, empty plain, wipe kept energy, upgrade summed six carried basics, and a joined controller kept network 4242 config-only through break and place), a player holding a chargeable stack beside a joined controller gained whole item inserts exactly as the source lost them while a foreign-network controller beside them gained nothing, and wireless slot classes charged the non-selected hotbar, armor and off-hand stacks exactly while the selected stack gained nothing under HOT_BAR only, and the wireless setting persisted per world (store line parsed exact, relaunch charged again with no wireless command re-issued, a never-configured fresh-world profile gained exactly 0), and the block blacklist refused a listed basic storage beside a plug (plug gained exactly 0, source unmoved) while the unlisted control beside it drained and filled at exactly 120,000 FE/t with FE conserved, and the mid-run-reloaded config gates held in game (enableFluxRecipe=false left all 8 redstone in the gap and made no dust while restoring true made the press yield exactly 8 again, and basic_flux_storage on itemBlackListStrings held a joined basic at exactly 0 FE while unlisting it charged the same rig at the proved rate with sourceJ's loss exact, and the [energy] defaultLimit seeded mid-run made a fresh plug read limit 400000 FE/t exact (unseeded control 800000 parsed) while a gargantuan-to-gargantuan rig through it carried exactly 400000 FE/t over both measured windows), and enableChunkLoading held a joined plug's far chunk loaded and transferring at 120000 FE/t with the player out of render range while an unlinked off-rig chunk unloaded exact, released it on a mid-run false reload (exact no-device reads), and re-held it on restoring true"

@@ -288,6 +288,11 @@ pub fn clamp_priority(priority: i32) -> i32 {
 /// unless the registered config says otherwise (slice 10).
 pub const CREATION_ENABLED: bool = true;
 
+/// `FluxConfig.enableChunkLoading`'s default (`true`,
+/// `FluxConfig.java:214-217`, the last `[general]` key): a [`ServerConfig`]
+/// with no such key allows joined devices to hold their chunks (slice 12).
+pub const CHUNK_LOADING_ENABLED: bool = true;
+
 /// `EventHandler.onPlayerInteract` stops collecting redstone at `itemCount >= 512`, so one
 /// operation consumes at most this many and leaves the rest of the pile where it lies.
 pub const CREATION_CAP: i32 = 512;
@@ -987,11 +992,11 @@ impl Default for EnergyConfig {
 }
 
 /// The registered server config whole (`FluxConfig.Server`): the
-/// `[general]` creating-flux switch, the `[blacklist]` lists and the
-/// `[energy]` limits ride one file (`config/fluxnetworks-server.toml`),
-/// loaded and reloaded together (`Server.load()`,
-/// `FluxConfig.java:269,272,275-281`). Only those three sections are
-/// read; upstream's other keys (chunk loading, …) stay hard-coded.
+/// `[general]` switches, the `[blacklist]` lists and the `[energy]`
+/// limits ride one file (`config/fluxnetworks-server.toml`), loaded and
+/// reloaded together (`Server.load()`,
+/// `FluxConfig.java:269-270,272,275-281`). Only those three sections are
+/// read; upstream's other keys stay hard-coded or unported.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ServerConfig {
     /// `general.enableFluxRecipe` (default `true`): whether redstone
@@ -999,6 +1004,12 @@ pub struct ServerConfig {
     /// flux dust. `false` makes the press an ordinary left-click
     /// (`EventHandler.java:74`).
     pub enable_flux_recipe: bool,
+    /// `general.enableChunkLoading` (default `true`,
+    /// `FluxConfig.java:214-217`): whether a joined device may hold its
+    /// chunk loaded (slice 12). `false` releases every held chunk at the
+    /// next level pass, as upstream's ticket validation removes all
+    /// tickets while the key is off (`FluxChunkLoading.java:14-16`).
+    pub enable_chunk_loading: bool,
     /// The `[blacklist]` lists (slice 9).
     pub blacklist: BlacklistConfig,
     /// The `[energy]` limits (slice 11).
@@ -1009,10 +1020,28 @@ impl Default for ServerConfig {
     fn default() -> Self {
         Self {
             enable_flux_recipe: CREATION_ENABLED,
+            enable_chunk_loading: CHUNK_LOADING_ENABLED,
             blacklist: BlacklistConfig::default(),
             energy: EnergyConfig::defaults(),
         }
     }
+}
+
+/// Whether a device holds its chunk loaded under the live rules:
+/// upstream's settings apply is `requested && enableChunkLoading &&
+/// !isStorage()` (`TileFluxDevice.java:358-359`), and this port has no
+/// configurator GUI to request with, so joining a network is the request
+/// (slice 12's deviation, recorded in notes.md). A plug, point or
+/// controller on a network holds its chunk only while the global key is
+/// on; a storage never does (upstream's `!isStorage()`), and neither does
+/// an unlinked device.
+#[must_use]
+pub const fn keeps_chunk_loaded(
+    kind: DeviceKind,
+    network: i32,
+    enable_chunk_loading: bool,
+) -> bool {
+    enable_chunk_loading && network != INVALID_NETWORK && !matches!(kind, DeviceKind::Storage)
 }
 
 /// One blacklist entry as `EnergyUtils.reloadBlacklist` accepts it
@@ -1083,6 +1112,14 @@ pub fn parse_server_config(text: &str) -> ServerConfig {
                     config.enable_flux_recipe = false;
                 } else if value.starts_with("true") {
                     config.enable_flux_recipe = true;
+                }
+            }
+            "enableChunkLoading" => {
+                let value = value.trim();
+                if value.starts_with("false") {
+                    config.enable_chunk_loading = false;
+                } else if value.starts_with("true") {
+                    config.enable_chunk_loading = true;
                 }
             }
             "blockBlacklistStrings" | "itemBlackListStrings" => {
@@ -1198,9 +1235,12 @@ pub fn format_server_config(config: &ServerConfig) -> String {
          [general]\n\
          # Enables redstone being compressed with the bedrock and obsidian to get flux dusts.\n\
          enableFluxRecipe = {}\n\
+         # Allows flux devices to enable chunk loading.\n\
+         enableChunkLoading = {}\n\
          {}\
          {}",
         config.enable_flux_recipe,
+        config.enable_chunk_loading,
         format_blacklist_section(&config.blacklist),
         format_energy_section(&config.energy)
     )
@@ -2482,6 +2522,7 @@ mod tests {
     fn a_disabled_press_round_trips_through_the_default_text() {
         let config = ServerConfig {
             enable_flux_recipe: false,
+            enable_chunk_loading: true,
             blacklist: BlacklistConfig {
                 blocks: vec!["minecraft:stone".to_owned()],
                 items: vec!["fluxnetworks:basic_flux_storage".to_owned()],
@@ -2631,5 +2672,52 @@ mod tests {
             energy.transfer_for("fluxnetworks:gargantuan_flux_storage"),
             GARGANTUAN_TRANSFER
         );
+    }
+
+    // ---- slice 12: `general.enableChunkLoading` (FluxConfig.java:214-217) ---------------
+
+    /// `FluxConfig.java:214-217` defines `enableChunkLoading` with default
+    /// `true`, the last `[general]` key: a config with no such key (or an
+    /// unreadable value) keeps chunk loading on, `false` turns it off, and
+    /// the registered default text carries the key.
+    #[test]
+    fn enable_chunk_loading_defaults_on() {
+        assert!(parse_server_config("").enable_chunk_loading);
+        assert!(parse_server_config("[general]\n").enable_chunk_loading);
+        assert!(parse_server_config("enableChunkLoading = maybe\n").enable_chunk_loading);
+        assert!(!parse_server_config("enableChunkLoading = false\n").enable_chunk_loading);
+        assert!(parse_server_config("enableChunkLoading = true\n").enable_chunk_loading);
+        let text = format_server_config(&ServerConfig::default());
+        assert!(
+            text.contains("enableChunkLoading = true"),
+            "default text: {text}"
+        );
+        let seeded = ServerConfig {
+            enable_chunk_loading: false,
+            ..ServerConfig::default()
+        };
+        let text = format_server_config(&seeded);
+        assert!(
+            text.contains("enableChunkLoading = false"),
+            "seeded text: {text}"
+        );
+        assert_eq!(parse_server_config(&text), seeded);
+    }
+
+    /// The keep-loaded rule (upstream's `enableChunkLoading && !isStorage()`
+    /// at `TileFluxDevice.java:358-359`, with this port's join as the
+    /// trigger): a joined plug, point or controller holds its chunk while
+    /// the key is on; a storage never does, nor does an unlinked device,
+    /// nor anything while the key is off.
+    #[test]
+    fn a_joined_non_storage_device_holds_its_chunk_only_while_loading_is_on() {
+        assert!(keeps_chunk_loaded(DeviceKind::Plug, 88, true));
+        assert!(keeps_chunk_loaded(DeviceKind::Point, 88, true));
+        assert!(keeps_chunk_loaded(DeviceKind::Controller, 88, true));
+        assert!(keeps_chunk_loaded(DeviceKind::Plug, 0, true));
+        assert!(!keeps_chunk_loaded(DeviceKind::Storage, 88, true));
+        assert!(!keeps_chunk_loaded(DeviceKind::Plug, INVALID_NETWORK, true));
+        assert!(!keeps_chunk_loaded(DeviceKind::Plug, 88, false));
+        assert!(!keeps_chunk_loaded(DeviceKind::Point, 88, false));
     }
 }

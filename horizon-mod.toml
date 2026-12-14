@@ -9,7 +9,7 @@ id = "fluxnetworks"
 name = "Flux Networks"
 # The port's own version, not the original mod's 8.0.0: a resubmission is always a new version
 # (the retired .hnmod bundle was 0.1.0).
-version = "0.2.12"
+version = "0.2.13"
 description = """Wireless energy networks: a plug pulls Forge Energy out of the blocks beside it, the network
 moves it to the points by priority, and a point pushes it into the blocks beside it. The three
 storages (2,000,000 / 16,000,000 / 128,000,000 FE) are network buffers a plug and a point can also
@@ -18,7 +18,7 @@ one and read a device back. A joined flux controller wirelessly charges the sele
 off hand, the non-selected hotbar slots and the armor slots its owner enables, and each player's
 wireless network and mode persist in the world save. A server config (config/fluxnetworks-server.toml) refuses listed block and item ids as
 neighbours and wireless charges, and its general enableFluxRecipe switch can turn the
-creating-flux press off, and its [energy] limits (defaultLimit and the tier capacity and transfer defaults) seed the limits and capacities of devices placed or read afterwards. No configurator GUI, no network security and no connection rendering."""
+creating-flux press off, and its [energy] limits (defaultLimit and the tier capacity and transfer defaults) seed the limits and capacities of devices placed or read afterwards, and its general enableChunkLoading switch lets a joined plug, point or controller hold its chunk loaded (storages never hold one) until the key is turned off. No configurator GUI, no network security and no connection rendering."""
 authors = ["Sonar Sonic", "BloCamLimb", "Horizon native mod contributors"]
 # A native mod: Rust in src/, compiled by the launcher against the game build [native] pins,
 # beside data/ and assets/. The id is the resource namespace and the only identity: Cargo's

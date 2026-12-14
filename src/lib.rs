@@ -37,8 +37,8 @@ use mod_api::{
     LevelSide, LevelTickPostEvent, ModEnergyBuffer, ParticleKey, ParticleOptions,
     PlayerTickPostEvent, RandomSource, RegisterCommandsEvent, RegisterConfigsEvent, Registrar,
     RegistrationContext, RunModCommandEvent, ServerHost, ServerStartedEvent, ServerStoppingEvent,
-    SoundSource, Tag, TagsUpdatedEvent, Text, Transaction, WorldLifecycleEvent, WorldPhase,
-    move_energy,
+    SoundSource, Tag, TagsUpdatedEvent, Text, TicketController, TicketOwner, Transaction,
+    ValidateTicketsEvent, WorldLifecycleEvent, WorldPhase, move_energy,
 };
 
 use crate::runtime::{
@@ -48,9 +48,10 @@ use crate::runtime::{
     ServerConfig, StorageUpgrade, WirelessPhase, WirelessSetting, WirelessSlot, block_blacklisted,
     carried_controller_with, carried_device, charge_room, clamp_priority, clamp_stored_energy,
     comparator_strength, created_dust, creation_particles, format_server_config,
-    format_wireless_store, gap_after, item_blacklisted, parse_server_config, parse_wireless_store,
-    plan_cycle, plug_pull, point_push, pull_cap, storage_config_source, storage_item_buffer,
-    summed_energy, wipe_preserves_energy, wireless_demand, wireless_phase, wireless_player_slots,
+    format_wireless_store, gap_after, item_blacklisted, keeps_chunk_loaded, parse_server_config,
+    parse_wireless_store, plan_cycle, plug_pull, point_push, pull_cap, storage_config_source,
+    storage_item_buffer, summed_energy, wipe_preserves_energy, wireless_demand, wireless_phase,
+    wireless_player_slots,
 };
 
 /// The five devices (`RegistryBlocks` in the jar): a plug, a point and the three storages.
@@ -1313,6 +1314,7 @@ const BLACKLIST_CAP: usize = 1024;
 /// deviation 5; the energy defaults need no load to be correct).
 static SERVER_CONFIG: Mutex<ServerConfig> = Mutex::new(ServerConfig {
     enable_flux_recipe: true,
+    enable_chunk_loading: true,
     blacklist: BlacklistConfig {
         blocks: Vec::new(),
         items: Vec::new(),
@@ -1395,6 +1397,116 @@ fn queue(level: LevelRef, pos: [i32; 3]) {
     }
 }
 
+/// Slice 12: this mod's chunk-ticket controller (upstream's
+/// `FluxChunkLoading.CONTROLLER`, the NeoForge `TicketController`
+/// `fluxnetworks:device` at `FluxChunkLoading.java:11`), resolved once in
+/// `register` and kept here because a hook gets no registrar. It registers
+/// with a validator, so `validate_tickets` runs when a level loads its
+/// saved tickets (upstream's `LoadingValidationCallback`).
+static TICKETS: OnceLock<TicketController> = OnceLock::new();
+
+/// The device positions whose chunk this mod currently holds with a
+/// ticket of [`TICKETS`], per level. The level pass reconciles it every
+/// tick against the devices it actually saw (slice 12): a position that
+/// stops qualifying — unlinked, turned into a storage's chunk-mate only,
+/// broken, or released by the global key going false — is released at
+/// that pass, which is this pin's route to upstream's
+/// `setRemoved`-releases-its-ticket (`TileFluxDevice.java:112-125`).
+static HELD_CHUNKS: Mutex<Vec<(LevelRef, [i32; 3])>> = Mutex::new(Vec::new());
+
+/// The chunk `[x, z]` holding block `pos` (floor division, so negative
+/// coordinates land in the chunk that contains them).
+fn chunk_of(pos: [i32; 3]) -> [i32; 2] {
+    [pos[0].div_euclid(16), pos[2].div_euclid(16)]
+}
+
+/// Plan one pass's ticket changes: the member positions that must newly
+/// hold their chunk, and the held positions that must let go. A member
+/// holds when [`keeps_chunk_loaded`] says so under the live key; a held
+/// position no longer among the qualifying members (broken, unlinked, or
+/// the key off) is released. Pure, so the glue test pins the shape.
+fn plan_chunk_holds(
+    members: &[([i32; 3], Device)],
+    held: &[[i32; 3]],
+    enable_chunk_loading: bool,
+) -> (Vec<[i32; 3]>, Vec<[i32; 3]>) {
+    let desired: Vec<[i32; 3]> = members
+        .iter()
+        .filter(|(_, device)| keeps_chunk_loaded(device.kind, device.network, enable_chunk_loading))
+        .map(|(pos, _)| *pos)
+        .collect();
+    let hold = desired
+        .iter()
+        .filter(|pos| !held.contains(pos))
+        .copied()
+        .collect();
+    let release = held
+        .iter()
+        .filter(|pos| !desired.contains(pos))
+        .copied()
+        .collect();
+    (hold, release)
+}
+
+/// Set (or clear) this mod's ticket on `pos`'s chunk, upstream's
+/// `forceChunk(level, pos, cx, cz, forced, true)` — forced natural
+/// spawning included, as both upstream call sites pass `true`
+/// (`TileFluxDevice.java:119-120,361-362`).
+fn set_chunk_ticket(
+    host: &mut dyn ServerHost,
+    level: LevelRef,
+    controller: TicketController,
+    pos: [i32; 3],
+    forced: bool,
+) {
+    if let Some(chunk) = level.chunk_ref(host, chunk_of(pos)) {
+        chunk.set_mod_forced(host, controller, TicketOwner::Block(pos), forced, true);
+    }
+}
+
+/// Reconcile this level's tickets with the devices the pass saw: hold
+/// every qualifying member's chunk, release every held position that no
+/// longer qualifies. Runs at `level_tick_post`, inside the hook the
+/// ticket setter requires, over devices whose tick already queued them.
+fn reconcile_chunk_tickets(
+    host: &mut dyn ServerHost,
+    level: LevelRef,
+    members: &[([i32; 3], Device)],
+) {
+    let Some(controller) = TICKETS.get().copied() else {
+        return;
+    };
+    let mine: Vec<[i32; 3]> = {
+        let held = HELD_CHUNKS
+            .lock()
+            .expect("the held-chunks lock is held for one read");
+        held.iter()
+            .filter(|(held_level, _)| *held_level == level)
+            .map(|(_, pos)| *pos)
+            .collect()
+    };
+    if members.is_empty() && mine.is_empty() {
+        return;
+    }
+    let enabled = server_config_snapshot().enable_chunk_loading;
+    let (hold, release) = plan_chunk_holds(members, &mine, enabled);
+    {
+        let mut held = HELD_CHUNKS
+            .lock()
+            .expect("the held-chunks lock is held for one write");
+        held.retain(|(held_level, pos)| *held_level != level || !release.contains(pos));
+        for pos in &hold {
+            held.push((level, *pos));
+        }
+    }
+    for pos in release {
+        set_chunk_ticket(host, level, controller, pos, false);
+    }
+    for pos in hold {
+        set_chunk_ticket(host, level, controller, pos, true);
+    }
+}
+
 /// The five usages `/fluxnetworks` declares. Four are administrative: each reads or writes a
 /// device at coordinates the caller chooses, so they are operator diagnostics (level 2), not
 /// gameplay. Upstream's own control surface is its configurator GUI, which is not ported.
@@ -1439,6 +1551,11 @@ impl Hooks for Mod {
             lava: r.particle_key("minecraft:lava"),
         };
         let _ = CREATION_KEYS.set(keys);
+        // Slice 12: this mod's chunk-ticket controller (upstream's
+        // `fluxnetworks:device`, `FluxChunkLoading.java:11`). The bare
+        // name takes this mod's namespace; `validates` asks for
+        // `validate_tickets` when a level loads the saved tickets.
+        let _ = TICKETS.set(r.register_ticket_controller("device", true));
         // Slice 3: the two custom crafting kinds. Registering them under this mod's own
         // namespace reads the eight `flux_storage_recipe` / `config_wipe_recipe` files as
         // this mod's recipes instead of refusing them as an unknown type; the item ids
@@ -1537,6 +1654,39 @@ impl Hooks for Mod {
     fn config_reloading(&self, _host: HostSide, event: &mut ConfigReloadingEvent<'_>) {
         if event.config.mod_id == MOD_ID {
             apply_server_config_text(&event.config.text);
+        }
+    }
+
+    /// Slice 12: a level loaded this controller's saved tickets
+    /// (upstream's `FluxChunkLoading.forceloadChunks`,
+    /// `FluxChunkLoading.java:13-38`): while `enableChunkLoading` is off
+    /// every ticket goes; otherwise a ticket stays only while its owner
+    /// position still holds a device that qualifies under the same rule
+    /// the level pass applies.
+    fn validate_tickets(&self, host: &mut dyn ServerHost, event: &mut ValidateTicketsEvent<'_>) {
+        if TICKETS
+            .get()
+            .is_some_and(|controller| *controller != event.controller)
+        {
+            return;
+        }
+        let enabled = server_config_snapshot().enable_chunk_loading;
+        let level = host.level(event.dimension);
+        let blocks: Vec<[i32; 3]> = event
+            .validation
+            .block_tickets()
+            .into_iter()
+            .map(|(pos, _set)| pos)
+            .collect();
+        for pos in blocks {
+            let keep = enabled
+                && level.is_some_and(|level| {
+                    member_at(host, level, pos)
+                        .is_some_and(|device| keeps_chunk_loaded(device.kind, device.network, true))
+                });
+            if !keep {
+                event.validation.remove_block_tickets(pos);
+            }
         }
     }
 
@@ -1859,6 +2009,10 @@ impl Hooks for Mod {
             .lock()
             .expect("the registry lock is held for one clear")
             .clear();
+        HELD_CHUNKS
+            .lock()
+            .expect("the held-chunks lock is held for one clear")
+            .clear();
         match event.phase {
             WorldPhase::WorldCloseFinal | WorldPhase::WorldCloseFailed => {
                 save_wireless_store(&*host);
@@ -1970,6 +2124,9 @@ fn run_networks(host: &mut dyn ServerHost, level: LevelRef) {
         std::mem::take(&mut *queue)
     };
     if queued.is_empty() {
+        // Slice 12: even with nothing queued, a held ticket of this level
+        // (its last device broken) must still be released.
+        reconcile_chunk_tickets(host, level, &[]);
         return;
     }
     let mut later = Vec::new();
@@ -1989,6 +2146,11 @@ fn run_networks(host: &mut dyn ServerHost, level: LevelRef) {
             .expect("the queue lock is held for one append")
             .extend(later);
     }
+
+    // Slice 12: hold the chunks of the qualifying members (and release
+    // the rest) before any cycle runs, so a joined plug's chunk stays
+    // loaded — and ticking — with no player in range.
+    reconcile_chunk_tickets(host, level, &members);
 
     // Refresh the controller registry the `player_tick_post` send leg reads.
     {
@@ -3301,5 +3463,52 @@ mod tests {
         stored.insert("limit".into(), Tag::Int(1234));
         let kept = device_from_energy(PLUG, &stored, &seeded).expect("a plug is a device");
         assert_eq!(kept.limit, 1234, "a stored per-device limit still wins");
+    }
+
+    /// Slice 12: the chunk of a block position floors both axes, negatives
+    /// included (a chunk is the 16x16 square the block stands in).
+    #[test]
+    fn chunk_of_floors_both_axes() {
+        assert_eq!(chunk_of([400, 100, 0]), [25, 0]);
+        assert_eq!(chunk_of([415, 100, 15]), [25, 0]);
+        assert_eq!(chunk_of([-1, 64, -17]), [-1, -2]);
+        assert_eq!(chunk_of([0, 0, 0]), [0, 0]);
+    }
+
+    /// Slice 12: one pass's ticket plan — joined plug/point members hold,
+    /// a joined storage and an unlinked plug do not, an already-held
+    /// position is not re-held, and a stale held position (its device
+    /// gone) releases; with the key off, everything held releases.
+    #[test]
+    fn the_chunk_plan_holds_joined_non_storages_and_releases_the_rest() {
+        let plug = ([402, 100, 0], Device::new(DeviceKind::Plug, 88));
+        let point = ([404, 100, 0], Device::new(DeviceKind::Point, 88));
+        let storage = ([401, 100, 0], Device::new(DeviceKind::Storage, 88));
+        let loose = (
+            [500, 100, 0],
+            Device::new(DeviceKind::Plug, INVALID_NETWORK),
+        );
+        let members = vec![plug, point, storage, loose];
+        let held = vec![[402, 100, 0], [450, 100, 0]];
+        let (hold, release) = plan_chunk_holds(&members, &held, true);
+        assert_eq!(hold, vec![[404, 100, 0]], "only the point is newly held");
+        assert_eq!(
+            release,
+            vec![[450, 100, 0]],
+            "the stale held position releases"
+        );
+        let (hold, release) = plan_chunk_holds(&members, &held, false);
+        assert!(hold.is_empty(), "nothing holds while the key is off");
+        assert_eq!(
+            release,
+            vec![[402, 100, 0], [450, 100, 0]],
+            "every held position releases while the key is off"
+        );
+        let (hold, release) = plan_chunk_holds(&[], &held, true);
+        assert!(hold.is_empty());
+        assert_eq!(
+            release, held,
+            "no members seen: every held position releases"
+        );
     }
 }
