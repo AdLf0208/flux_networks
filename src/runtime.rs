@@ -293,6 +293,16 @@ pub const CREATION_ENABLED: bool = true;
 /// with no such key allows joined devices to hold their chunks (slice 12).
 pub const CHUNK_LOADING_ENABLED: bool = true;
 
+/// `FluxConfig.maximumPerPlayer`'s default (`FluxConfig.java:192`):
+/// a [`ServerConfig`] with no `[networks]` cap carries this, so a
+/// player may join up to five distinct networks (slice 13).
+pub const MAXIMUM_PER_PLAYER: i32 = 5;
+
+/// `FluxConfig.superAdminRequiredPermission`'s default
+/// (`FluxConfig.java:206`): the permission level at or above which a
+/// player may act as a super admin while `enableSuperAdmin` is on.
+pub const SUPER_ADMIN_REQUIRED_PERMISSION: i32 = 1;
+
 /// `EventHandler.onPlayerInteract` stops collecting redstone at `itemCount >= 512`, so one
 /// operation consumes at most this many and leaves the rest of the pile where it lies.
 pub const CREATION_CAP: i32 = 512;
@@ -991,12 +1001,106 @@ impl Default for EnergyConfig {
     }
 }
 
+/// The `[networks]` limits (`FluxConfig.java:186-207`): how many
+/// networks one player may have, and the super-admin switch plus the
+/// permission level it asks. Upstream reads them in `Server.load()`
+/// (`:266-267,271`) and the creation cap consults them at
+/// `FluxNetworkData.createNetwork` (`:112-113`); this port has no
+/// network records to own, so the cap rides its join command
+/// (slice 13, deviation in notes.md).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NetworksConfig {
+    /// `networks.maximumPerPlayer` (default 5, range `-1..MAX`):
+    /// `-1` is no limit, `0` lets only super admins join a new
+    /// network.
+    pub maximum_per_player: i32,
+    /// `networks.enableSuperAdmin` (default `true`): with the key
+    /// off nobody is a super admin
+    /// (`FluxPlayerData.java:62-67`).
+    pub enable_super_admin: bool,
+    /// `networks.superAdminRequiredPermission` (default 1, range
+    /// `0..=3`): the permission level a super admin must reach.
+    pub super_admin_required_permission: i32,
+}
+
+impl NetworksConfig {
+    /// Upstream's `[networks]` defaults.
+    #[must_use]
+    pub const fn defaults() -> Self {
+        Self {
+            maximum_per_player: MAXIMUM_PER_PLAYER,
+            enable_super_admin: true,
+            super_admin_required_permission: SUPER_ADMIN_REQUIRED_PERMISSION,
+        }
+    }
+}
+
+impl Default for NetworksConfig {
+    fn default() -> Self {
+        Self::defaults()
+    }
+}
+
+/// Whether the acting player is a super admin under the live rules:
+/// upstream's persisted flag is set only by a player who can activate
+/// (`enableSuperAdmin && hasPermissions(required)`,
+/// `FluxPlayerData.java:58-60`), and with the key off nobody is one
+/// (`:62-67`). This port derives the same answer live from the
+/// permission level (slice 13's deviation: no persisted flag, no
+/// activation toggle); an unreadable level never bypasses.
+#[must_use]
+pub const fn is_super_admin(
+    enable_super_admin: bool,
+    required_permission: i32,
+    permission_level: Option<u8>,
+) -> bool {
+    if !enable_super_admin {
+        return false;
+    }
+    match permission_level {
+        Some(level) => level as i32 >= required_permission,
+        None => false,
+    }
+}
+
+/// Whether a player at `joined_count` distinct joined networks may
+/// join another: upstream's creation cap
+/// (`FluxNetworkData.java:112-124`) — `-1` unlimited, super admins
+/// bypass, `0` refuses every new network, otherwise the count of
+/// networks the player already has must stay below the cap. A
+/// network already in the player's set joins again freely (the count
+/// does not grow).
+#[must_use]
+pub const fn may_join_network(
+    maximum_per_player: i32,
+    super_admin: bool,
+    already_joined: bool,
+    joined_count: usize,
+) -> bool {
+    if maximum_per_player == -1 || super_admin || already_joined {
+        return true;
+    }
+    if maximum_per_player <= 0 {
+        return false;
+    }
+    joined_count < maximum_per_player as usize
+}
+
+/// The join refusal the harness command sends when the cap refuses a
+/// new network: upstream answers the creation packet with
+/// `RESPONSE_NO_SPACE` (`Messages.java:350`); the port's command
+/// surface names the network and the cap instead.
+#[must_use]
+pub fn network_refusal_line(network: i32, maximum_per_player: i32) -> String {
+    format!("Network {network} refused: maximumPerPlayer {maximum_per_player} reached.")
+}
+
 /// The registered server config whole (`FluxConfig.Server`): the
 /// `[general]` switches, the `[blacklist]` lists and the `[energy]`
 /// limits ride one file (`config/fluxnetworks-server.toml`), loaded and
 /// reloaded together (`Server.load()`,
-/// `FluxConfig.java:269-270,272,275-281`). Only those three sections are
-/// read; upstream's other keys stay hard-coded or unported.
+/// `FluxConfig.java:265-281`). Those four sections are read; upstream
+/// has no other Server keys.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ServerConfig {
     /// `general.enableFluxRecipe` (default `true`): whether redstone
@@ -1014,6 +1118,8 @@ pub struct ServerConfig {
     pub blacklist: BlacklistConfig,
     /// The `[energy]` limits (slice 11).
     pub energy: EnergyConfig,
+    /// The `[networks]` limits (slice 13).
+    pub networks: NetworksConfig,
 }
 
 impl Default for ServerConfig {
@@ -1023,6 +1129,7 @@ impl Default for ServerConfig {
             enable_chunk_loading: CHUNK_LOADING_ENABLED,
             blacklist: BlacklistConfig::default(),
             energy: EnergyConfig::defaults(),
+            networks: NetworksConfig::defaults(),
         }
     }
 }
@@ -1090,9 +1197,18 @@ fn energy_value(value: &str) -> Option<i32> {
     Some(parsed.clamp(0, i64::from(i32::MAX)) as i32)
 }
 
+/// One `[networks]` value: its first token as an integer (TOML `_`
+/// separators allowed), clamped to the key's upstream range; `None`
+/// for an unreadable value, which keeps the default.
+fn ranged_value(value: &str, min: i64, max: i64) -> Option<i64> {
+    let token = value.split_whitespace().next()?;
+    let parsed: i64 = token.replace('_', "").parse().ok()?;
+    Some(parsed.clamp(min, max))
+}
+
 /// Parse the registered server config (slice 10: the `[general]` press
 /// switch and, as slice 9, the `[blacklist]` lists; slice 11 adds the
-/// `[energy]` limits). A key the file carries replaces its default whole
+/// `[energy]` limits; slice 13 adds `[networks]`). A key the file carries replaces its default whole
 /// (an explicit `[]` is an empty list); a key it omits keeps the upstream
 /// default, as NeoForge fills the spec's default for a missing key.
 /// `enableFluxRecipe` reads its first token (`true`/`false`); any other
@@ -1120,6 +1236,24 @@ pub fn parse_server_config(text: &str) -> ServerConfig {
                     config.enable_chunk_loading = false;
                 } else if value.starts_with("true") {
                     config.enable_chunk_loading = true;
+                }
+            }
+            "maximumPerPlayer" => {
+                if let Some(parsed) = ranged_value(value, -1, i64::from(i32::MAX)) {
+                    config.networks.maximum_per_player = parsed as i32;
+                }
+            }
+            "superAdminRequiredPermission" => {
+                if let Some(parsed) = ranged_value(value, 0, 3) {
+                    config.networks.super_admin_required_permission = parsed as i32;
+                }
+            }
+            "enableSuperAdmin" => {
+                let value = value.trim();
+                if value.starts_with("false") {
+                    config.networks.enable_super_admin = false;
+                } else if value.starts_with("true") {
+                    config.networks.enable_super_admin = true;
                 }
             }
             "blockBlacklistStrings" | "itemBlackListStrings" => {
@@ -1225,13 +1359,32 @@ fn format_energy_section(config: &EnergyConfig) -> String {
     )
 }
 
+/// The `[networks]` section exactly as the registered config writes
+/// it (upstream pushes it first, `FluxConfig.java:187`).
+fn format_networks_section(config: &NetworksConfig) -> String {
+    format!(
+        "[networks]\n\
+         # Maximum networks each player can have. Super admin can bypass this limit. -1 = no limit\n\
+         maximumPerPlayer = {}\n\
+         # Allows someone to be a network super admin. Otherwise, no one can access a flux device or delete a network without permission.\n\
+         enableSuperAdmin = {}\n\
+         # If the player has permission level equal or greater to the value set here they will be able to activate Super Admin.\n\
+         superAdminRequiredPermission = {}\n",
+        config.maximum_per_player,
+        config.enable_super_admin,
+        config.super_admin_required_permission
+    )
+}
+
 /// The registered server config as it is written when the file is missing:
-/// upstream's `[general]` default (`enableFluxRecipe = true`) above the
-/// `[blacklist]` defaults and the `[energy]` defaults, in one file.
+/// upstream's `[networks]` defaults above its `[general]` default
+/// (`enableFluxRecipe = true`), the `[blacklist]` defaults and the
+/// `[energy]` defaults, in one file.
 #[must_use]
 pub fn format_server_config(config: &ServerConfig) -> String {
     format!(
         "# Flux Networks (Horizon) — server settings.\n\
+         {}\
          [general]\n\
          # Enables redstone being compressed with the bedrock and obsidian to get flux dusts.\n\
          enableFluxRecipe = {}\n\
@@ -1239,6 +1392,7 @@ pub fn format_server_config(config: &ServerConfig) -> String {
          enableChunkLoading = {}\n\
          {}\
          {}",
+        format_networks_section(&config.networks),
         config.enable_flux_recipe,
         config.enable_chunk_loading,
         format_blacklist_section(&config.blacklist),
@@ -2528,6 +2682,7 @@ mod tests {
                 items: vec!["fluxnetworks:basic_flux_storage".to_owned()],
             },
             energy: EnergyConfig::defaults(),
+            networks: NetworksConfig::defaults(),
         };
         let text = format_server_config(&config);
         assert!(text.contains("enableFluxRecipe = false"), "text: {text}");
@@ -2719,5 +2874,117 @@ mod tests {
         assert!(!keeps_chunk_loaded(DeviceKind::Plug, INVALID_NETWORK, true));
         assert!(!keeps_chunk_loaded(DeviceKind::Plug, 88, false));
         assert!(!keeps_chunk_loaded(DeviceKind::Point, 88, false));
+    }
+
+    // ---- slice 13: `[networks]` (`FluxConfig.java:186-207`) ---------------------------
+
+    /// `FluxConfig.java:188-207` defines `[networks]` first: cap 5,
+    /// super-admin on, required permission level 1. A config with no
+    /// such keys keeps those defaults, and the registered default text
+    /// carries all three.
+    #[test]
+    fn networks_defaults_match_upstream() {
+        let networks = NetworksConfig::defaults();
+        assert_eq!(networks.maximum_per_player, 5);
+        assert!(networks.enable_super_admin);
+        assert_eq!(networks.super_admin_required_permission, 1);
+        assert_eq!(parse_server_config("").networks, networks);
+        assert_eq!(parse_server_config("[networks]\n").networks, networks);
+        let text = format_server_config(&ServerConfig::default());
+        assert!(
+            text.contains("maximumPerPlayer = 5"),
+            "default text: {text}"
+        );
+        assert!(
+            text.contains("enableSuperAdmin = true"),
+            "default text: {text}"
+        );
+        assert!(
+            text.contains("superAdminRequiredPermission = 1"),
+            "default text: {text}"
+        );
+    }
+
+    /// Parse rules per key (upstream ranges: cap `-1..MAX`, required
+    /// permission `0..=3`): a present readable value replaces the
+    /// default clamped to its range, an unreadable one keeps it.
+    #[test]
+    fn networks_values_parse_and_clamp() {
+        let cap = |text: &str| parse_server_config(text).networks.maximum_per_player;
+        assert_eq!(cap("maximumPerPlayer = 1\n"), 1);
+        assert_eq!(cap("maximumPerPlayer = -1\n"), -1);
+        assert_eq!(cap("maximumPerPlayer = -2\n"), -1);
+        assert_eq!(cap("maximumPerPlayer = soon\n"), 5);
+        let required = |text: &str| {
+            parse_server_config(text)
+                .networks
+                .super_admin_required_permission
+        };
+        assert_eq!(required("superAdminRequiredPermission = 0\n"), 0);
+        assert_eq!(required("superAdminRequiredPermission = 3\n"), 3);
+        assert_eq!(required("superAdminRequiredPermission = 4\n"), 3);
+        assert_eq!(required("superAdminRequiredPermission = -1\n"), 0);
+        assert_eq!(required("superAdminRequiredPermission = many\n"), 1);
+        assert!(
+            !parse_server_config("enableSuperAdmin = false\n")
+                .networks
+                .enable_super_admin
+        );
+        assert!(
+            parse_server_config("enableSuperAdmin = true\n")
+                .networks
+                .enable_super_admin
+        );
+        let seeded = ServerConfig {
+            networks: NetworksConfig {
+                maximum_per_player: 1,
+                enable_super_admin: false,
+                super_admin_required_permission: 2,
+            },
+            ..ServerConfig::default()
+        };
+        let text = format_server_config(&seeded);
+        assert_eq!(parse_server_config(&text), seeded);
+    }
+
+    /// The cap rule (`FluxNetworkData.java:112-124`, adapted to this
+    /// port's join command — notes slice 13): `-1` is unlimited, a
+    /// super admin bypasses, a network the player already joined does
+    /// not count again, and `0` refuses every new network.
+    #[test]
+    fn the_join_cap_counts_distinct_networks_and_super_admins_bypass() {
+        assert!(may_join_network(-1, false, false, 99));
+        assert!(may_join_network(5, false, false, 4));
+        assert!(!may_join_network(5, false, false, 5));
+        assert!(!may_join_network(1, false, false, 1));
+        assert!(may_join_network(1, false, true, 1));
+        assert!(may_join_network(0, true, false, 0));
+        assert!(!may_join_network(0, false, false, 0));
+        assert!(may_join_network(0, false, true, 0));
+    }
+
+    /// The super-admin stand-in (`FluxPlayerData.java:58-67`): with
+    /// the key off nobody is a super admin; with it on, the player's
+    /// permission level must reach the configured requirement, and an
+    /// unreadable level never bypasses.
+    #[test]
+    fn super_admin_is_the_key_plus_the_permission_level() {
+        assert!(is_super_admin(true, 1, Some(1)));
+        assert!(is_super_admin(true, 1, Some(4)));
+        assert!(!is_super_admin(true, 1, Some(0)));
+        assert!(!is_super_admin(false, 0, Some(4)));
+        assert!(is_super_admin(true, 0, Some(0)));
+        assert!(!is_super_admin(true, 0, None));
+        assert!(!is_super_admin(true, 3, Some(2)));
+    }
+
+    /// The refusal reply the join command sends (the e2e greps it
+    /// byte for byte): the network named, the cap named.
+    #[test]
+    fn the_refusal_line_names_the_network_and_the_cap() {
+        assert_eq!(
+            network_refusal_line(902, 1),
+            "Network 902 refused: maximumPerPlayer 1 reached."
+        );
     }
 }

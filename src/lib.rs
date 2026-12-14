@@ -44,11 +44,12 @@ use mod_api::{
 use crate::runtime::{
     BASIC_CAPACITY, BASIC_TRANSFER, BlacklistConfig, ConfigWipe, ControllerConfig, DEFAULT_LIMIT,
     Device, DeviceCarry, DeviceKind, EnergyConfig, GARGANTUAN_CAPACITY, GARGANTUAN_TRANSFER,
-    GapAfter, HERCULEAN_CAPACITY, HERCULEAN_TRANSFER, INVALID_NETWORK, PRI_GAIN_MAX, PatternCell,
-    ServerConfig, StorageUpgrade, WirelessPhase, WirelessSetting, WirelessSlot, block_blacklisted,
-    carried_controller_with, carried_device, charge_room, clamp_priority, clamp_stored_energy,
-    comparator_strength, created_dust, creation_particles, format_server_config,
-    format_wireless_store, gap_after, item_blacklisted, keeps_chunk_loaded, parse_server_config,
+    GapAfter, HERCULEAN_CAPACITY, HERCULEAN_TRANSFER, INVALID_NETWORK, NetworksConfig,
+    PRI_GAIN_MAX, PatternCell, ServerConfig, StorageUpgrade, WirelessPhase, WirelessSetting,
+    WirelessSlot, block_blacklisted, carried_controller_with, carried_device, charge_room,
+    clamp_priority, clamp_stored_energy, comparator_strength, created_dust, creation_particles,
+    format_server_config, format_wireless_store, gap_after, is_super_admin, item_blacklisted,
+    keeps_chunk_loaded, may_join_network, network_refusal_line, parse_server_config,
     parse_wireless_store, plan_cycle, plug_pull, point_push, pull_cap, storage_config_source,
     storage_item_buffer, summed_energy, wipe_preserves_energy, wireless_demand, wireless_phase,
     wireless_player_slots,
@@ -1200,6 +1201,43 @@ fn set_limiter(level: LevelRef, network: i32, value: i32) {
         .set((level, network), value);
 }
 
+/// Per-player joined networks (slice 13): the distinct network ids
+/// each player has put a device on through `/fluxnetworks network`
+/// this session — the count `maximumPerPlayer` caps, standing in for
+/// upstream's owned-networks count at creation
+/// (`FluxNetworkData.java:119-123`; this port has no network records,
+/// deviation 1 in notes.md). In-memory like the limiter and cleared
+/// with the world; a forgotten player starts from an empty set.
+/// FIFO-bounded by player, exactly as the wireless table is.
+const JOINED_PLAYER_CAP: usize = 256;
+
+static JOINED_NETWORKS: Mutex<Vec<(u128, Vec<i32>)>> = Mutex::new(Vec::new());
+
+fn joined_networks(player: u128) -> Vec<i32> {
+    JOINED_NETWORKS
+        .lock()
+        .expect("the joined-networks lock is held for one read")
+        .iter()
+        .find(|(uuid, _)| *uuid == player)
+        .map_or_else(Vec::new, |(_, networks)| networks.clone())
+}
+
+fn note_joined_network(player: u128, network: i32) {
+    let mut joined = JOINED_NETWORKS
+        .lock()
+        .expect("the joined-networks lock is held for one write");
+    if let Some((_, networks)) = joined.iter_mut().find(|(uuid, _)| *uuid == player) {
+        if !networks.contains(&network) {
+            networks.push(network);
+        }
+        return;
+    }
+    if joined.len() >= JOINED_PLAYER_CAP {
+        joined.remove(0);
+    }
+    joined.push((player, vec![network]));
+}
+
 /// Per-player wireless settings (`FluxPlayerData`'s stand-in): what network
 /// a player draws from and which slot classes are on, keyed by player UUID.
 /// Persisted per world since slice 8 (below), and FIFO-bounded like the
@@ -1307,11 +1345,12 @@ const BLACKLIST_CAP: usize = 1024;
 
 /// The live registered server config (slice 10: `[general]` press switch
 /// plus the slice-9 `[blacklist]` lists, one file; slice 11 adds the
-/// `[energy]` limits). It starts press-on with empty lists — a `vec!`
-/// cannot build the phantom default in a static — and the upstream
-/// `[energy]` defaults, and `config_loading` replaces it before any tick
-/// can read it, exactly as slice 9's empty table was replaced (its
-/// deviation 5; the energy defaults need no load to be correct).
+/// `[energy]` limits; slice 13 adds `[networks]`). It starts press-on
+/// with empty lists — a `vec!` cannot build the phantom default in a
+/// static — and the upstream `[energy]`/`[networks]`/`[general]`
+/// defaults, and `config_loading` replaces it before any tick can read
+/// it, exactly as slice 9's empty table was replaced (slice 9's
+/// deviation 5; the scalar defaults need no load to be correct).
 static SERVER_CONFIG: Mutex<ServerConfig> = Mutex::new(ServerConfig {
     enable_flux_recipe: true,
     enable_chunk_loading: true,
@@ -1320,6 +1359,7 @@ static SERVER_CONFIG: Mutex<ServerConfig> = Mutex::new(ServerConfig {
         items: Vec::new(),
     },
     energy: EnergyConfig::defaults(),
+    networks: NetworksConfig::defaults(),
 });
 
 fn server_config_snapshot() -> ServerConfig {
@@ -1750,7 +1790,46 @@ impl Hooks for Mod {
                     feedback(host, "The network id must be a whole number.");
                     return Flow::Cancel;
                 };
+                // `[networks]` cap (slice 13): upstream counts owned
+                // networks at creation (`FluxNetworkData.java:112-124`);
+                // this port has no network records, so its join command
+                // is the creation surface and a new id is refused once
+                // the acting player's joined set reaches
+                // `maximumPerPlayer` (super admins bypass — the
+                // level-derived stand-in in `runtime::is_super_admin`).
+                if member_at(host, level, pos).is_none() {
+                    feedback(host, NO_DEVICE);
+                    return Flow::Cancel;
+                }
+                if id != INVALID_NETWORK
+                    && let Some(player) = host.players().acting_player()
+                {
+                    let config = server_config_snapshot();
+                    let super_admin = is_super_admin(
+                        config.networks.enable_super_admin,
+                        config.networks.super_admin_required_permission,
+                        player.permission_level(&*host),
+                    );
+                    let joined = joined_networks(player.uuid());
+                    if !may_join_network(
+                        config.networks.maximum_per_player,
+                        super_admin,
+                        joined.contains(&id),
+                        joined.len(),
+                    ) {
+                        feedback(
+                            host,
+                            &network_refusal_line(id, config.networks.maximum_per_player),
+                        );
+                        return Flow::Cancel;
+                    }
+                }
                 if set_device_int(host, level, pos, "network_id", id) {
+                    if id != INVALID_NETWORK
+                        && let Some(player) = host.players().acting_player()
+                    {
+                        note_joined_network(player.uuid(), id);
+                    }
                     feedback(host, &format!("Network id set to {id}."));
                 } else {
                     feedback(host, NO_DEVICE);
@@ -2000,6 +2079,10 @@ impl Hooks for Mod {
         LIMITER
             .lock()
             .expect("the limiter lock is held for one clear")
+            .clear();
+        JOINED_NETWORKS
+            .lock()
+            .expect("the joined-networks lock is held for one clear")
             .clear();
         CONTROLLER_DESIRED
             .lock()
@@ -3017,6 +3100,26 @@ mod tests {
         assert_eq!(limiters.get(&3), 99);
         limiters.clear();
         assert_eq!(limiters.len(), 0, "a world change drops every entry");
+    }
+
+    /// Slice 13: the joined-networks table the cap counts — distinct
+    /// ids per player, a re-join of the same id does not grow the set,
+    /// and other players are untouched.
+    #[test]
+    fn the_joined_networks_table_counts_distinct_ids_per_player() {
+        const PLAYER: u128 = 0xf17e_0001;
+        const OTHER: u128 = 0xf17e_0002;
+        note_joined_network(PLAYER, 901);
+        note_joined_network(PLAYER, 901);
+        note_joined_network(PLAYER, 902);
+        note_joined_network(OTHER, 901);
+        assert_eq!(joined_networks(PLAYER), vec![901, 902]);
+        assert_eq!(joined_networks(OTHER), vec![901]);
+        assert!(joined_networks(0xf17e_0003).is_empty());
+        JOINED_NETWORKS
+            .lock()
+            .expect("the joined-networks lock is held for one cleanup")
+            .retain(|(uuid, _)| *uuid != PLAYER && *uuid != OTHER);
     }
 
     #[test]

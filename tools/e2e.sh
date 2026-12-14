@@ -96,6 +96,10 @@ rm -f "$SOCK"
 # item list keeps upstream's default ([""] = none), so wireless legs are
 # unaffected.
 cat > "$XDG_CONFIG_HOME/fluxnetworks-server.toml" <<'CFG'
+[networks]
+maximumPerPlayer = -1
+enableSuperAdmin = true
+superAdminRequiredPermission = 1
 [general]
 enableFluxRecipe = true
 enableChunkLoading = true
@@ -278,6 +282,87 @@ echo "== launch (Overworld arena at y=100, package compiled into the game) =="
 control_leg
 launch
 arena
+
+# ---- slice 13: the `[networks]` cap ---------------------------------------------------------
+# Upstream caps networks per player at creation
+# (`FluxNetworkData.java:112-124`); this port has no network records,
+# so the cap rides the join command and counts the distinct networks
+# the acting player has joined devices to this session. These phases
+# therefore run before every other join in the script and restore
+# `maximumPerPlayer = -1` at the end, so later legs join unlimited.
+# The super-admin bypass is level-derived here: with
+# `enableSuperAdmin = false` nobody bypasses (the refusal leg); with
+# it on at required level 1, this player bypasses (NS3).
+rewrite_networks_config() { # CAP ENABLE REQUIRED: whole-file rewrite + reload wait
+    cat > "$XDG_CONFIG_HOME/fluxnetworks-server.toml" <<CFG
+[networks]
+maximumPerPlayer = $1
+enableSuperAdmin = $2
+superAdminRequiredPermission = $3
+[general]
+enableFluxRecipe = true
+enableChunkLoading = true
+[blacklist]
+blockBlacklistStrings = ["minecraft:stone", "fluxnetworks:basic_flux_storage"]
+itemBlackListStrings = [""]
+CFG
+    echo "  rewrote [networks] config (maximumPerPlayer=$1 enableSuperAdmin=$2 superAdminRequiredPermission=$3): $(cat "$XDG_CONFIG_HOME/fluxnetworks-server.toml" | tr '\n' ' ')"
+    sleep 3
+    ctrl wait 60 >/dev/null
+}
+refused_text() { # ID CAP: waits for the exact refusal reply in chat
+    local want="Network $1 refused: maximumPerPlayer $2 reached." out
+    for _ in $(seq 1 10); do
+        out=$(ctrl messages 20)
+        if jq -r '.chat[]' <<<"$out" | grep -qx "$want"; then
+            echo "  refusal: $want"
+            return
+        fi
+        ctrl wait 4 >/dev/null
+    done
+    fail "never saw the refusal '$want': $out"
+}
+
+echo "== NS1: maximumPerPlayer=1 reloaded mid-run (super admin off) — the first join reads 901 exact =="
+place 23 100 18 fluxnetworks:flux_plug
+place 21 100 18 fluxnetworks:flux_plug
+rewrite_networks_config 1 false 1
+join_network 23 100 18 901
+ns_a901=$(info 23 100 18)
+echo "  plug A after the first join: $ns_a901"
+[ "$(network_of "$ns_a901")" = "901" ] || fail "the first join under maximumPerPlayer=1 did not read network 901: $ns_a901"
+if [ "$SELFTEST" = 1 ]; then
+    echo "  SELFTEST (NS1): expecting the first join to have been refused (this must fail)"
+    [ "$(network_of "$ns_a901")" != "901" ] || fail "SELFTEST inverted-networkscap-first: the first join read network 901 under maximumPerPlayer=1, as it should"
+fi
+
+echo "== NS2: a second distinct network (902) is refused — exact reply, device still reads 901 =="
+say "fluxnetworks network 902 23 100 18"
+refused_text 902 1
+ns_a_still=$(info 23 100 18)
+echo "  plug A after the refusal: $ns_a_still"
+[ "$(network_of "$ns_a_still")" = "901" ] || fail "the refused 902 join moved plug A: $ns_a_still"
+if [ "$SELFTEST" = 1 ]; then
+    echo "  SELFTEST: expecting the refused join to have read network 902 (this must fail)"
+    [ "$(network_of "$ns_a_still")" != "902" ] || fail "SELFTEST inverted-networkscap: the refused join still read network 901, as it should"
+fi
+echo "NETWORKS-CAP: with maximumPerPlayer=1 reloaded mid-run (enableSuperAdmin=false), the first join read network 901 exact (parsed) and the second distinct join was refused with the exact reply 'Network 902 refused: maximumPerPlayer 1 reached.' while plug A still read network 901 parsed"
+
+echo "== NS3: super-admin bypass — enableSuperAdmin=true, required 1: a third network (903) joins despite the cap =="
+rewrite_networks_config 1 true 1
+join_network 21 100 18 903
+ns_b903=$(info 21 100 18)
+echo "  plug B after the bypass join: $ns_b903"
+[ "$(network_of "$ns_b903")" = "903" ] || fail "the super-admin bypass join did not read network 903: $ns_b903"
+echo "NETWORKS-SUPERADMIN: with enableSuperAdmin=true reloaded (maximumPerPlayer=1, superAdminRequiredPermission=1), this player's join to network 903 read 903 exact (parsed) — the level-derived super-admin bypass"
+
+echo "== NS4: maximumPerPlayer=-1 reloaded mid-run — 902 now joins =="
+rewrite_networks_config -1 true 1
+join_network 23 100 18 902
+ns_a902=$(info 23 100 18)
+echo "  plug A after the unlimited join: $ns_a902"
+[ "$(network_of "$ns_a902")" = "902" ] || fail "the -1 restore did not let plug A join network 902: $ns_a902"
+echo "NETWORKS-UNLIMITED: restoring maximumPerPlayer=-1 mid-run let plug A join network 902, reading 902 exact (parsed)"
 
 # ---- slice 2: "creating flux" ---------------------------------------------------------------
 # Upstream's `EventHandler.onPlayerInteract`: an obsidian block with a bedrock (or flux-block)
@@ -1351,8 +1436,12 @@ echo "BLACKLIST: with minecraft:stone and fluxnetworks:basic_flux_storage on the
 # the reload landed: a press that must stay inert, then work again; a
 # held basic that must gain exactly 0 listed, then charge unlisted at
 # the proved whole-insert rate with sourceJ's loss exact.
-rewrite_server_config() { # ENABLE ITEMENTRIES [DEFAULTLIMIT] [CHUNKLOADING]: whole-file rewrite + reload wait
+rewrite_server_config() { # ENABLE ITEMENTRIES [DEFAULTLIMIT] [CHUNKLOADING] [MAXPERPLAYER] [SUPERADMIN] [SUPERREQ]: whole-file rewrite + reload wait
     cat > "$XDG_CONFIG_HOME/fluxnetworks-server.toml" <<CFG
+[networks]
+maximumPerPlayer = ${5:--1}
+enableSuperAdmin = ${6:-true}
+superAdminRequiredPermission = ${7:-1}
 [general]
 enableFluxRecipe = $1
 enableChunkLoading = ${4:-true}
@@ -1362,7 +1451,7 @@ itemBlackListStrings = [$2]
 [energy]
 defaultLimit = ${3:-800000}
 CFG
-    echo "  rewrote server config (enableFluxRecipe=$1 itemBlackListStrings=[$2] defaultLimit=${3:-800000} enableChunkLoading=${4:-true}): $(cat "$XDG_CONFIG_HOME/fluxnetworks-server.toml" | tr '\n' ' ')"
+    echo "  rewrote server config (enableFluxRecipe=$1 itemBlackListStrings=[$2] defaultLimit=${3:-800000} enableChunkLoading=${4:-true} maximumPerPlayer=${5:--1} enableSuperAdmin=${6:-true} superAdminRequiredPermission=${7:-1}): $(cat "$XDG_CONFIG_HOME/fluxnetworks-server.toml" | tr '\n' ' ')"
     sleep 3
     ctrl wait 60 >/dev/null
 }
