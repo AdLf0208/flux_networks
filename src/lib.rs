@@ -45,15 +45,15 @@ use crate::runtime::{
     BASIC_CAPACITY, BASIC_TRANSFER, BlacklistConfig, ConfigWipe, ControllerConfig, DEFAULT_LIMIT,
     Device, DeviceCarry, DeviceKind, EnergyConfig, GARGANTUAN_CAPACITY, GARGANTUAN_TRANSFER,
     GapAfter, HERCULEAN_CAPACITY, HERCULEAN_TRANSFER, INVALID_NETWORK, NetworksConfig,
-    PRI_GAIN_MAX, PatternCell, PlayerRecord, ServerConfig, StorageUpgrade, WirelessPhase,
-    WirelessSetting, WirelessSlot, block_blacklisted, carried_controller_with, carried_device,
-    charge_room, clamp_priority, clamp_stored_energy, comparator_strength, created_dust,
-    creation_particles, format_player_store, format_server_config, format_wireless_store,
-    gap_after, is_player_super_admin, item_blacklisted, keeps_chunk_loaded, may_join_network,
-    may_set_super_admin, network_refusal_line, parse_player_store, parse_server_config,
-    parse_wireless_store, plan_cycle, plug_pull, point_push, pull_cap, storage_config_source,
-    storage_item_buffer, summed_energy, superadmin_change_line, wipe_preserves_energy,
-    wireless_demand, wireless_phase, wireless_player_slots,
+    PRI_GAIN_MAX, PatternCell, PlayerRecord, ServerConfig, StorageUpgrade, SuperadminReply,
+    WirelessPhase, WirelessSetting, WirelessSlot, block_blacklisted, carried_controller_with,
+    carried_device, charge_room, clamp_priority, clamp_stored_energy, comparator_strength,
+    created_dust, creation_particles, format_player_store, format_server_config,
+    format_wireless_store, gap_after, is_player_super_admin, item_blacklisted, keeps_chunk_loaded,
+    may_join_network, may_set_super_admin, network_refusal_line, parse_player_store,
+    parse_server_config, parse_wireless_store, plan_cycle, plug_pull, point_push, pull_cap,
+    storage_config_source, storage_item_buffer, summed_energy, superadmin_reply,
+    wipe_preserves_energy, wireless_demand, wireless_phase, wireless_player_slots,
 };
 
 /// The five devices (`RegistryBlocks` in the jar): a plug, a point and the three storages.
@@ -2055,7 +2055,7 @@ impl Hooks for Mod {
                     return Flow::Cancel;
                 }
                 let changed = set_super_admin_flag(target_uuid, enable);
-                if let Some(line) = superadmin_change_line(changed, enable) {
+                if let SuperadminReply::ToTarget(line) = superadmin_reply(changed, enable) {
                     // Persist at once (slice 14, the slice-8 route):
                     // the flag must survive a relaunch no command
                     // re-issues.
@@ -2073,16 +2073,12 @@ impl Hooks for Mod {
                         }
                         None => feedback(host, line),
                     }
-                } else {
-                    feedback(
-                        host,
-                        if enable {
-                            "You are already a network super admin."
-                        } else {
-                            "You are not a network super admin."
-                        },
-                    );
                 }
+                // Slice 17: an unchanged set is silent — upstream's
+                // `sendSystemMessage` sits inside the `setSuperAdmin`
+                // success arm (`FluxCommands.java:49-53`), so no line
+                // goes to the target, the source or anyone else. The
+                // port's already-settled lines are dropped.
             }
         }
         Flow::Cancel

@@ -1224,21 +1224,29 @@ pub const SUPERADMIN_ON_LINE: &str = "You are now a network super admin";
 /// The reply when the flag turns off (`gui.fluxnetworks.superadmin.off`).
 pub const SUPERADMIN_OFF_LINE: &str = "You are no longer a network super admin";
 
-/// The line announced for a super-admin flag change, if any
-/// (`FluxCommands.java:49-53`): upstream sends it only when
-/// `setSuperAdmin(enable)` reports a change, to the target player.
-/// Slice 16 routes that announcement to the target (not the command
-/// source); an unchanged set announces nothing here (the port's
-/// already-settled feedback lines are the handler's own deviation,
-/// recorded in notes.md).
+/// What a super-admin set announces (`FluxCommands.java:49-53`):
+/// upstream sends the on/off lang line **to the target player** only
+/// when `setSuperAdmin(enable)` reports a change (slice 16), and
+/// sends nothing at all when the flag already held the value
+/// (slice 17 — the port's already-settled source lines are dropped).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SuperadminReply {
+    /// Send this line to the target player whose flag changed.
+    ToTarget(&'static str),
+    /// Send nothing to anyone: the set changed nothing.
+    Silent,
+}
+
+/// The announcement a super-admin set makes, from whether the flag
+/// actually changed and the value it was set to.
 #[must_use]
-pub const fn superadmin_change_line(changed: bool, enable: bool) -> Option<&'static str> {
+pub const fn superadmin_reply(changed: bool, enable: bool) -> SuperadminReply {
     if !changed {
-        None
+        SuperadminReply::Silent
     } else if enable {
-        Some(SUPERADMIN_ON_LINE)
+        SuperadminReply::ToTarget(SUPERADMIN_ON_LINE)
     } else {
-        Some(SUPERADMIN_OFF_LINE)
+        SuperadminReply::ToTarget(SUPERADMIN_OFF_LINE)
     }
 }
 
@@ -3220,20 +3228,22 @@ mod tests {
         );
     }
 
-    /// Slice 16: upstream announces a super-admin change only when the
-    /// flag actually changed, and the line is the on/off lang line for
-    /// the new value (`FluxCommands.java:49-53`: `setSuperAdmin(enable)`
-    /// gates the `sendSystemMessage` to the target player). An unchanged
-    /// set announces nothing.
+    /// Slice 17: an unchanged set is silent on BOTH values (upstream
+    /// sends nothing when `setSuperAdmin` reports no change,
+    /// `FluxCommands.java:49-53`), and a changed set still announces
+    /// the exact on/off line to the target.
     #[test]
-    fn only_a_changed_flag_announces_the_new_value() {
-        assert_eq!(superadmin_change_line(true, true), Some(SUPERADMIN_ON_LINE));
+    fn an_unchanged_flag_set_is_silent_and_a_changed_one_announces() {
         assert_eq!(
-            superadmin_change_line(true, false),
-            Some(SUPERADMIN_OFF_LINE)
+            superadmin_reply(true, true),
+            SuperadminReply::ToTarget(SUPERADMIN_ON_LINE)
         );
-        assert_eq!(superadmin_change_line(false, true), None);
-        assert_eq!(superadmin_change_line(false, false), None);
+        assert_eq!(
+            superadmin_reply(true, false),
+            SuperadminReply::ToTarget(SUPERADMIN_OFF_LINE)
+        );
+        assert_eq!(superadmin_reply(false, true), SuperadminReply::Silent);
+        assert_eq!(superadmin_reply(false, false), SuperadminReply::Silent);
     }
 
     /// The persisted player store (slice 14): header plus one

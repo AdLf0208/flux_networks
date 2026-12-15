@@ -497,6 +497,9 @@ so_field() { # UUID FIELD(2|3): that player's store field, parsed by uuid
 host_line_count() { # LINE: exact occurrences in the host's recent chat (slice 16)
     ctrl messages 50 | jq -r '.chat[]' | awk -v w="$1" '$0==w {n++} END {print n+0}'
 }
+guest_line_count() { # LINE: exact occurrences in the guest's recent chat (slice 17)
+    gctl messages 50 | jq -r '.chat[]' | awk -v w="$1" '$0==w {n++} END {print n+0}'
+}
 
 echo "== SO1: LAN guest joins at level 2 and takes its first network (907) =="
 so_lan_out=$(ctrl lan open 0 commands)
@@ -591,6 +594,51 @@ if [ "$SELFTEST" = 1 ]; then
 fi
 echo "SETOTHERS-SET: the host's set-others landed the exact on line in the GUEST's own chat (parsed guest messages), the host/source window gained no on line (count $so_host_on_before unchanged, parsed), and the store holds super_admin=1 on the guest uuid's line (file parsed by uuid)"
 
+echo "== SI1: re-setting the already-on guest is silent in every window (slice 17) =="
+# Upstream sends nothing when setSuperAdmin reports no change (FluxCommands.java:49-53):
+# no line to the target guest, none to the host source, none to a console source,
+# and the persisted store bytes do not move.
+si_on="You are now a network super admin"
+si_off="You are no longer a network super admin"
+si_aon="You are already a network super admin"
+si_aoff="You are not a network super admin"
+si_g_on_b=$(guest_line_count "$si_on"); si_h_on_b=$(host_line_count "$si_on")
+si_g_off_b=$(guest_line_count "$si_off"); si_h_off_b=$(host_line_count "$si_off")
+si_g_aon_b=$(guest_line_count "$si_aon"); si_h_aon_b=$(host_line_count "$si_aon")
+si_g_aoff_b=$(guest_line_count "$si_aoff"); si_h_aoff_b=$(host_line_count "$si_aoff")
+si_sha_b=$(sha256sum "$(sa_store_path)" | cut -d' ' -f1)
+echo "  before: guest on=$si_g_on_b off=$si_g_off_b already-on=$si_g_aon_b already-off=$si_g_aoff_b | host on=$si_h_on_b off=$si_h_off_b already-on=$si_h_aon_b already-off=$si_h_aoff_b | store sha256=$si_sha_b"
+say "fluxnetworks superadmin Guest on"
+gctl wait 6 >/dev/null
+si_console_reply=$(ctrl command "fluxnetworks superadmin Guest on")
+echo "  console re-set reply: $si_console_reply"
+gctl wait 6 >/dev/null
+si_g_on_a=$(guest_line_count "$si_on"); si_h_on_a=$(host_line_count "$si_on")
+si_g_off_a=$(guest_line_count "$si_off"); si_h_off_a=$(host_line_count "$si_off")
+si_g_aon_a=$(guest_line_count "$si_aon"); si_h_aon_a=$(host_line_count "$si_aon")
+si_g_aoff_a=$(guest_line_count "$si_aoff"); si_h_aoff_a=$(host_line_count "$si_aoff")
+si_sha_a=$(sha256sum "$(sa_store_path)" | cut -d' ' -f1)
+echo "  after:  guest on=$si_g_on_a off=$si_g_off_a already-on=$si_g_aon_a already-off=$si_g_aoff_a | host on=$si_h_on_a off=$si_h_off_a already-on=$si_h_aon_a already-off=$si_h_aoff_a | store sha256=$si_sha_a"
+[ "$si_g_on_a" = "$si_g_on_b" ] || fail "SI1 guest window gained an on line on re-set ($si_g_on_b -> $si_g_on_a)"
+[ "$si_h_on_a" = "$si_h_on_b" ] || fail "SI1 host window gained an on line on re-set ($si_h_on_b -> $si_h_on_a)"
+[ "$si_g_aon_a" = "$si_g_aon_b" ] || fail "SI1 guest window gained an already-on line on re-set ($si_g_aon_b -> $si_g_aon_a)"
+[ "$si_h_aon_a" = "$si_h_aon_b" ] || fail "SI1 host window gained an already-on line on re-set ($si_h_aon_b -> $si_h_aon_a)"
+[ "$si_g_off_a" = "$si_g_off_b" ] || fail "SI1 guest window gained an off line on re-set ($si_g_off_b -> $si_g_off_a)"
+[ "$si_h_off_a" = "$si_h_off_b" ] || fail "SI1 host window gained an off line on re-set ($si_h_off_b -> $si_h_off_a)"
+[ "$si_g_aoff_a" = "$si_g_aoff_b" ] || fail "SI1 guest window gained an already-off line on re-set ($si_g_aoff_b -> $si_g_aoff_a)"
+[ "$si_h_aoff_a" = "$si_h_aoff_b" ] || fail "SI1 host window gained an already-off line on re-set ($si_h_aoff_b -> $si_h_aoff_a)"
+for si_line in "$si_on" "$si_off" "$si_aon" "$si_aoff"; do
+    if jq -r '.chat[]?' <<<"$si_console_reply" | grep -qx "$si_line"; then
+        fail "SI1 console reply carried '$si_line' on an unchanged re-set: $si_console_reply"
+    fi
+done
+[ "$si_sha_a" = "$si_sha_b" ] || fail "SI1 re-set changed the player store bytes ($si_sha_b -> $si_sha_a)"
+[ "$(so_field "$so_guest_uuid" 2)" = 1 ] || fail "SI1 re-set did not leave the guest flag on: $(cat "$(sa_store_path)")"
+if [ "$SELFTEST" = 1 ]; then
+    fail "SELFTEST inverted-silence-guest-count: guest on-line count read $si_g_on_b -> $si_g_on_a and already-on $si_g_aon_b -> $si_g_aon_a (unchanged, as it should)"
+fi
+echo "SILENCE-RESET-ON: re-setting the already-on guest by host and by console added no exact on/off/already line to the guest, host or console windows (counts $si_g_on_b/$si_h_on_b/$si_g_aon_b/$si_h_aon_b before = after, parsed) and the player store sha256 was byte-identical ($si_sha_b)"
+
 echo "== SO5: the target joins past the cap (908) =="
 gsay "fluxnetworks network 908 21 100 18"
 guest_text "Network id set to 908."
@@ -618,6 +666,44 @@ so_host_off_after=$(host_line_count "You are no longer a network super admin")
 [ "$(so_field "$so_guest_uuid" 2)" = 0 ] \
     || fail "the console set-off did not clear the guest's flag: $(cat "$(sa_store_path)")"
 echo "SETOTHERS-CONSOLE-OFF: the console-source set-others off landed the exact off line in the GUEST's own chat (parsed guest messages), neither the console reply nor the host window carried it (parsed), and the guest's store line read super_admin=0 again (file parsed)"
+
+echo "== SI2: re-setting the already-off guest is silent in every window (slice 17) =="
+si2_g_on_b=$(guest_line_count "$si_on"); si2_h_on_b=$(host_line_count "$si_on")
+si2_g_off_b=$(guest_line_count "$si_off"); si2_h_off_b=$(host_line_count "$si_off")
+si2_g_aon_b=$(guest_line_count "$si_aon"); si2_h_aon_b=$(host_line_count "$si_aon")
+si2_g_aoff_b=$(guest_line_count "$si_aoff"); si2_h_aoff_b=$(host_line_count "$si_aoff")
+si2_sha_b=$(sha256sum "$(sa_store_path)" | cut -d' ' -f1)
+echo "  before: guest on=$si2_g_on_b off=$si2_g_off_b already-on=$si2_g_aon_b already-off=$si2_g_aoff_b | host on=$si2_h_on_b off=$si2_h_off_b already-on=$si2_h_aon_b already-off=$si2_h_aoff_b | store sha256=$si2_sha_b"
+say "fluxnetworks superadmin Guest off"
+gctl wait 6 >/dev/null
+si2_console_reply=$(ctrl command "fluxnetworks superadmin Guest off")
+echo "  console re-set reply: $si2_console_reply"
+gctl wait 6 >/dev/null
+si2_g_on_a=$(guest_line_count "$si_on"); si2_h_on_a=$(host_line_count "$si_on")
+si2_g_off_a=$(guest_line_count "$si_off"); si2_h_off_a=$(host_line_count "$si_off")
+si2_g_aon_a=$(guest_line_count "$si_aon"); si2_h_aon_a=$(host_line_count "$si_aon")
+si2_g_aoff_a=$(guest_line_count "$si_aoff"); si2_h_aoff_a=$(host_line_count "$si_aoff")
+si2_sha_a=$(sha256sum "$(sa_store_path)" | cut -d' ' -f1)
+echo "  after:  guest on=$si2_g_on_a off=$si2_g_off_a already-on=$si2_g_aon_a already-off=$si2_g_aoff_a | host on=$si2_h_on_a off=$si2_h_off_a already-on=$si2_h_aon_a already-off=$si2_h_aoff_a | store sha256=$si2_sha_a"
+[ "$si2_g_off_a" = "$si2_g_off_b" ] || fail "SI2 guest window gained an off line on re-set ($si2_g_off_b -> $si2_g_off_a)"
+[ "$si2_h_off_a" = "$si2_h_off_b" ] || fail "SI2 host window gained an off line on re-set ($si2_h_off_b -> $si2_h_off_a)"
+[ "$si2_g_aoff_a" = "$si2_g_aoff_b" ] || fail "SI2 guest window gained an already-off line on re-set ($si2_g_aoff_b -> $si2_g_aoff_a)"
+[ "$si2_h_aoff_a" = "$si2_h_aoff_b" ] || fail "SI2 host window gained an already-off line on re-set ($si2_h_aoff_b -> $si2_h_aoff_a)"
+[ "$si2_g_on_a" = "$si2_g_on_b" ] || fail "SI2 guest window gained an on line on re-set ($si2_g_on_b -> $si2_g_on_a)"
+[ "$si2_h_on_a" = "$si2_h_on_b" ] || fail "SI2 host window gained an on line on re-set ($si2_h_on_b -> $si2_h_on_a)"
+[ "$si2_g_aon_a" = "$si2_g_aon_b" ] || fail "SI2 guest window gained an already-on line on re-set ($si2_g_aon_b -> $si2_g_aon_a)"
+[ "$si2_h_aon_a" = "$si2_h_aon_b" ] || fail "SI2 host window gained an already-on line on re-set ($si2_h_aon_b -> $si2_h_aon_a)"
+for si_line in "$si_on" "$si_off" "$si_aon" "$si_aoff"; do
+    if jq -r '.chat[]?' <<<"$si2_console_reply" | grep -qx "$si_line"; then
+        fail "SI2 console reply carried '$si_line' on an unchanged re-set: $si2_console_reply"
+    fi
+done
+[ "$si2_sha_a" = "$si2_sha_b" ] || fail "SI2 re-set changed the player store bytes ($si2_sha_b -> $si2_sha_a)"
+[ "$(so_field "$so_guest_uuid" 2)" = 0 ] || fail "SI2 re-set did not leave the guest flag off: $(cat "$(sa_store_path)")"
+if [ "$SELFTEST" = 1 ]; then
+    fail "SELFTEST inverted-silence-off-guest-count: guest off-line count read $si2_g_off_b -> $si2_g_off_a and already-off $si2_g_aoff_b -> $si2_g_aoff_a (unchanged, as it should)"
+fi
+echo "SILENCE-RESET-OFF: re-setting the already-off guest by host and by console added no exact on/off/already line to the guest, host or console windows (counts guest-off $si2_g_off_b, host-off $si2_h_off_b, already-off $si2_g_aoff_b/$si2_h_aoff_b before = after, parsed) and the player store sha256 was byte-identical ($si2_sha_b)"
 
 echo "== SO7: with the flag off the guest is refused again (909) =="
 gsay "fluxnetworks network 909 21 100 18"

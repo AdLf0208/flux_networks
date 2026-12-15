@@ -7,17 +7,18 @@ Horizon retired the `.hnmod` container in the mod-API merge (#16941), so there i
 `rust-toolchain.toml` here, and none of them should be recreated. The retired tree is
 `../_shared/evidence/fluxnetworks/retired-hnmod-0.1.0/`.
 
+Placement superseded by root AGENTS.md GH-primary ruling 2026-12-15: hosted pipeline first; local/remote fallback only per exact leg — placement lines below do not apply.
 > **Build slots (v2):** every build/test goes through the campaign runner
 > (`../tools/build-slot.sh` from the port, `ports/tools/build-slot.sh` from the campaign root). It
 > **blocks in the kernel** until a slot is free, so **never poll and never background a build**; a
 > timeout exits **75**. It does **not** `cd` into the port — wrap the command
-> (`bash -c 'cd ports/fluxnetworks && …'`) and never pass `--target-dir`. Use `BUILD_LOCAL=1`: the
+> (`bash -c 'cd ports/fluxnetworks && …'`) and never pass `--target-dir`. Placement superseded (see above): the
 > far box has no copy of this port. Read `../_shared/build-slots-usage.md` before running anything.
 
 ```sh
-BUILD_LOCAL=1 ports/tools/build-slot.sh run --job fluxnetworks-sdk --port ports/fluxnetworks --step test \
+ports/tools/build-slot.sh run --job fluxnetworks-sdk --port ports/fluxnetworks --step test \
     -- bash -c 'cd ports/fluxnetworks && CARGO_INCREMENTAL=0 cargo test --offline'
-BUILD_LOCAL=1 ports/tools/build-slot.sh run --job fluxnetworks-sdk --port ports/fluxnetworks --step build \
+ports/tools/build-slot.sh run --job fluxnetworks-sdk --port ports/fluxnetworks --step build \
     -- bash -c 'cd ports/fluxnetworks && rm -f Cargo.lock && cargo horizon-mod build'
 ```
 

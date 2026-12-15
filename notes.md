@@ -3414,20 +3414,121 @@ Skills: superpowers/using-superpowers, writing-plans, test-driven-development, s
 Package: `fluxnetworks.hmod`, **194,195 B**, sha256
 `0409b83d93330bbfae8145485cf79532fea4f6efbacb27e84c0573126c92f47a`.
 
+## Slice 17 — unchanged-flag sets are silent everywhere; version 0.2.17
+
+**Pin:** Horizon `7ec3f5b46c2cd06bff377e8080bffef3e7edff19` + horizon-mixins
+`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`, `package_format` 6, `content_api` "0.2",
+launcher 0.2.110. **Version 0.2.17** (verified unused: GitLab API main lists no
+0.2.17; 0.2.16 already published as #2303 — this slice does not duplicate it).
+Class `content`, tier `machines`, licence MIT rank 0, unchanged. No publishing here.
+
+### Gate first (grep, before any edit)
+
+Evidence: `ports/_shared/evidence/fluxnetworks/silence17/gate.md`. Licence/dispatch
+gates re-run exit 0 (OURS on main). Queue at gate: local 5/5 + 3 waiting (deep) →
+forwarded first, no fluxnetworks orphan.
+
+- **Rig dependence: none.** `grep` for the already-settled wordings in `tools/e2e.sh`
+  returned zero hits in every window. Host window asserts only changed lines
+  (SA2 on :425, SA5 off :455 via `superadmin_text`); guest window only changed
+  lines (SO4 on, SO6 off via `guest_text`); console window asserts absence (SO6).
+  Harness change is therefore additive (new SI legs), no leg rewired.
+- **Upstream silence:** `FluxCommands.java:47-53` — `player.sendSystemMessage(...)`
+  sits inside the `fp.setSuperAdmin(enable)` success arm; a no-change set sends
+  nothing to anyone.
+- **Sites dropped:** `src/lib.rs` unchanged-branch feedback
+  `You are already a network super admin.` / `You are not a network super admin.`
+  (former :2080/:2082). Refusal and usage lines untouched.
+
+### What changed
+
+| File | Change |
+|---|---|
+| `src/runtime.rs` | `superadmin_change_line` (slice 16) replaced by `SuperadminReply::{ToTarget(line), Silent}` + `superadmin_reply(changed, enable)`; test `an_unchanged_flag_set_is_silent_and_a_changed_one_announces` (RED first forwarded: `TEST_EXIT:101` E0425/E0433, `silence17/red-forwarded.log` → GREEN; the slice-16 changed-lines edges are asserted in the same test) |
+| `src/lib.rs` | handler matches `superadmin_reply`: `ToTarget` → save + `tell` target (slice 16 route, fallback kept); `Silent` → no feedback, no save, nothing to anyone. Already-settled lines deleted |
+| `horizon-mod.toml`, `Cargo.toml` | 0.2.16 → **0.2.17**, description names the silence |
+| `tools/e2e.sh` | `guest_line_count` helper; **SI1** after SO4 (host + console re-set the already-on guest) and **SI2** after SO6 (host + console re-set the already-off guest): exact on/off/already line counts in guest/host windows before=after, console reply parsed empty of all four lines, player-store sha256 byte-identical, flag value unchanged; SELFTEST inverts each guest count naming the observed before→after values |
+
+### Ladder (forwarded first)
+
+`local-pipeline.sh` run (`evidence/fluxnetworks-pipeline/20261215-130545/`): unit
+**106 passed** (1:1 test swap, slice-16 guest-reply edges intact), clippy `-D warnings`,
+fmt, build×2, check, fits all PASS — with the recorded pipeline limitation that its
+build/check/fits steps compared the synced root file (still 0.2.16 bytes at that
+moment), so the new root bytes were built scoped-local ×2 byte-identical
+(`silence17/build-local.log`, `CMP_OK`) and check/fits re-run forwarded on them:
+`fluxnetworks 0.2.17 (…/7ec3f5b…/e59da90…)`, `CHECK_EXIT:0`, `7ec3f5b made for`,
+`FITS_EXIT:0` (`silence17/check-fits.log`). `verify-sdk-package` 1/1 exit 0.
+
+### In-game proof — Tier G hosted (first, at byte freeze)
+
+Branch `test/github-actions-fluxnetworks` @ `e299592` (exact slice bytes; diff vs
+`main` = workflow + `.gitignore` + the 5 slice files, text only). Run **49529753806**:
+ladder ✓, released launcher 0.2.110 native-build `EXIT:0` direct (no pin-built
+retry), default **PASS + EXIT:0**, inverted SELFTEST **FAIL + EXIT:1**
+(`SELFTEST inverted-networkscap-first`, the standing earliest inversion — the SI
+guest-count inversions sit behind it in the same pattern as slice 16). Verbatim:
+
+```
+== SI1: re-setting the already-on guest is silent in every window (slice 17) ==
+  before: guest on=1 off=0 already-on=0 already-off=0 | host on=0 off=1 already-on=0 already-off=0 | store sha256=8f4fa47284b4104ab115b3dfa41d7ddbd67a83aef5e6dafa1a26012ce9aca969
+  console re-set reply: {"chat":[],"ok":true}
+  after:  guest on=1 off=0 already-on=0 already-off=0 | host on=0 off=1 already-on=0 already-off=0 | store sha256=8f4fa47284b4104ab115b3dfa41d7ddbd67a83aef5e6dafa1a26012ce9aca969
+SILENCE-RESET-ON: re-setting the already-on guest by host and by console added no exact on/off/already line to the guest, host or console windows (counts 1/0/0/0 before = after, parsed) and the player store sha256 was byte-identical (8f4fa47284b4104ab115b3dfa41d7ddbd67a83aef5e6dafa1a26012ce9aca969)
+== SI2: re-setting the already-off guest is silent in every window (slice 17) ==
+  before: guest on=1 off=1 already-on=0 already-off=0 | host on=0 off=1 already-on=0 already-off=0 | store sha256=35e3d93235f756955da8595b5f0a763faad242fe09e85685f6e7ff5342263621
+  console re-set reply: {"chat":[],"ok":true}
+  after:  guest on=1 off=1 already-on=0 already-off=0 | host on=0 off=1 already-on=0 already-off=0 | store sha256=35e3d93235f756955da8595b5f0a763faad242fe09e85685f6e7ff5342263621
+SILENCE-RESET-OFF: re-setting the already-off guest by host and by console added no exact on/off/already line to the guest, host or console windows (counts guest-off 1, host-off 1, already-off 0/0 before = after, parsed) and the player store sha256 was byte-identical (35e3d93235f756955da8595b5f0a763faad242fe09e85685f6e7ff5342263621)
+```
+
+Changed legs stay green in the same run (SA2 activation, SO4 guest on-line in guest
+window with host count 0→0, SO6 console set-off landing only in the guest window).
+Logs mirrored to `evidence/github-actions-probes/fluxnetworks/run-49529753806/` and
+`evidence/fluxnetworks-e2e/e2e-slice17-gh-{launcher,selftest}.log`;
+`check-e2e-logs.py --strict` **49/49 ok**. No local leased e2e, no screenshots
+(harness has none — parsed-state only, no vision claim).
+
+### Artefact cleanup (2026-12-15 ruling, idle-checked)
+
+No `build-slot` fluxnetworks job running. GH-only game legs again: no local or remote
+`~/.cache/horizon-e2e/.../fluxnetworks` export/native build was created or used
+(checked both machines). Deleted this slice's duplicates: `/tmp/opencode/flux-gh17`
+scratch clone (2.4M), `/tmp/opencode/flux17-b1.hmod` (194391 B),
+`ports/fluxnetworks/target/horizon-mod/fluxnetworks.hmod` (194391 B, duplicate of the
+delivered root file). No `*.per-port` trees existed; slot caches untouched.
+
+### Changelog for 0.2.17
+
+> Re-setting a player's super admin flag to the value it already holds is now
+> silent, as upstream: no line to the target, the command source or the console,
+> and the player store does not move. Proven hosted (run 49529753806, released
+> launcher 0.2.110): re-setting the already-on LAN guest by host and console and
+> the already-off guest likewise added no exact on/off/already line to any window
+> (parsed counts before = after) with the store sha256 byte-identical, while the
+> changed legs (activation, set-others on, console set-off) still land exact in
+> the target window. Package 194391 B, sha256
+> 083064d9352e331715b4c2a88c70077264668dba9c9c3b9e206928aa738a5c4d,
+> check and fits (pin) exit 0, verify-sdk-package 1/1, 106 tests.
+
+Skills: superpowers/using-superpowers, writing-plans, test-driven-development, systematic-debugging, verification-before-completion; BeautifulRust/rust-best-practices
+
+Package: `fluxnetworks.hmod`, **194,391 B**, sha256
+`083064d9352e331715b4c2a88c70077264668dba9c9c3b9e206928aa738a5c4d`.
+
 ## Next slice
 
-Align unchanged-flag sets with upstream silence. Slice 16 routed the changed
-line to the target; an unchanged set still answers the port's
-`You are already a network super admin.` / `You are not a network super admin.`
-to the source (`src/lib.rs` unchanged branch), while upstream sends nothing
-when `setSuperAdmin` reports no change (`FluxCommands.java:49-53` gate).
-It fits the `machines` tier: no new gameplay, only the reply rule of the
-existing command against the existing store, and the pure half already
-exists (`superadmin_change_line(false, ..) == None`, slice 16). Gate first:
-confirm no harness leg depends on the already-settled wordings (grep the
-SO/SA rig), then drop the two port lines (keep the refusal/usage lines,
-which upstream also sends). In-game assertion if gated: setting an
-already-on guest on again (host source, SO rig) adds no exact line to the
-guest, host or console windows (parsed counts before/after, store sha256
-byte-identical), SELFTEST inverting the guest-window count; the changed
-on/off legs (SA2/SO4/SO6) stay green in the same run.
+Re-gate network creation/owner records at pin 7ec3f5b. The slice-14 row
+stands as `blocked(no network creation/owner surface at pin 11cd443)`
+(`FluxNetworkData.createNetwork` semantics; the joined-count cap still adapts
+to the join command instead of creation, slice 13/14 deviations), and slice 16
+recut the package to 7ec3f5b without re-checking it. It fits the `machines`
+tier if the surface exists: a persisted per-network owner/creation record in
+the world save the cap can count creations against. First gate the 7ec3f5b
+SDK surface (level/world SavedData-style attachment or a registrar for a
+persisted network record) with citations; if none exists, close as
+`blocked(no network creation/owner surface at pin 7ec3f5b)` with the grep
+evidence and keep v0.2.17 bytes. In-game assertion if gated: creating a
+second distinct network as the capped player is refused by the creation
+record (exact reply, device unchanged, record parsed in the save) while a
+super admin creates past it, SELFTEST inverting the created-count read.
