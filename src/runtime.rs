@@ -1224,6 +1224,24 @@ pub const SUPERADMIN_ON_LINE: &str = "You are now a network super admin";
 /// The reply when the flag turns off (`gui.fluxnetworks.superadmin.off`).
 pub const SUPERADMIN_OFF_LINE: &str = "You are no longer a network super admin";
 
+/// The line announced for a super-admin flag change, if any
+/// (`FluxCommands.java:49-53`): upstream sends it only when
+/// `setSuperAdmin(enable)` reports a change, to the target player.
+/// Slice 16 routes that announcement to the target (not the command
+/// source); an unchanged set announces nothing here (the port's
+/// already-settled feedback lines are the handler's own deviation,
+/// recorded in notes.md).
+#[must_use]
+pub const fn superadmin_change_line(changed: bool, enable: bool) -> Option<&'static str> {
+    if !changed {
+        None
+    } else if enable {
+        Some(SUPERADMIN_ON_LINE)
+    } else {
+        Some(SUPERADMIN_OFF_LINE)
+    }
+}
+
 /// Whether a player at `joined_count` distinct joined networks may
 /// join another: upstream's creation cap
 /// (`FluxNetworkData.java:112-124`) — `-1` unlimited, super admins
@@ -3200,6 +3218,22 @@ mod tests {
             SUPERADMIN_OFF_LINE,
             "You are no longer a network super admin"
         );
+    }
+
+    /// Slice 16: upstream announces a super-admin change only when the
+    /// flag actually changed, and the line is the on/off lang line for
+    /// the new value (`FluxCommands.java:49-53`: `setSuperAdmin(enable)`
+    /// gates the `sendSystemMessage` to the target player). An unchanged
+    /// set announces nothing.
+    #[test]
+    fn only_a_changed_flag_announces_the_new_value() {
+        assert_eq!(superadmin_change_line(true, true), Some(SUPERADMIN_ON_LINE));
+        assert_eq!(
+            superadmin_change_line(true, false),
+            Some(SUPERADMIN_OFF_LINE)
+        );
+        assert_eq!(superadmin_change_line(false, true), None);
+        assert_eq!(superadmin_change_line(false, false), None);
     }
 
     /// The persisted player store (slice 14): header plus one

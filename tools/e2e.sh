@@ -53,8 +53,8 @@ export LC_ALL=C
 # `<root>/resources/26.3`.
 PORT=$(cd "$(dirname "$0")/.." && pwd)
 ROOT=$(cd "$PORT/../.." && pwd)
-SHARED=$(cd "$PORT/../_shared" && pwd)
-CTL=${CTL:-$SHARED/bin/horizon-11cd443/horizon-ctl}   # pin-matched shared ctl
+SHARED=$(cd "$PORT/../_shared" 2>/dev/null && pwd || echo "$PORT/../_shared") # absent in the author repo (hosted runs set CTL)
+CTL=${CTL:-$SHARED/bin/horizon-7ec3f5b/horizon-ctl}   # pin-matched shared ctl (slice 16 recut)
 GAME=${GAME:-}
 CONTROL_GAME=${CONTROL_GAME:-}
 RES=${RES:-${HORIZON_RES:-$ROOT/resources/26.3}}
@@ -464,6 +464,171 @@ if [ "$SELFTEST" = 1 ]; then
 fi
 sa_check_store 0 905
 echo "SUPERADMIN-DEACTIVATED: deactivation answered exactly 'You are no longer a network super admin' (parsed), the join to network 906 was refused with the exact reply while plug A still read network 905 parsed (the persisted joined count binds again), and the store holds super_admin=0 with 905 joined (file parsed)"
+
+# ---- slice 15: the set-others superadmin branch, driven by a LAN guest -------------
+# Slice 14 gated and implemented set-others (level-3 registration, exact
+# online-name lookup, console source as level 4) but only drove the self
+# branch. Gate probe first (evidence/fluxnetworks/setothers/gate.md +
+# probe2.log): the host opens LAN with guest commands on, so a headless
+# guest client joins at level 2 (`lan open 0 commands`); the guest's op-2
+# join proves level >= 2, its set-others attempt is refused by the
+# dispatcher (level 3), the host player (level 3+) sets the named guest
+# on, and the console source reaches the handler as level 4. The config
+# is still the SA1 shape (cap 1, key on, required 3); plugs A/B above
+# (23/21,100,18) are reused because no later leg reads them.
+GSOCK="${E2E_TMP:-/tmp/opencode}/fluxnetworks-e2e-guest.sock"
+gctl() { "$CTL" --socket "$GSOCK" "$@"; }
+gsay() { gctl chat "/$1" >/dev/null; }
+guest_text() { # LINE: the exact reply in the guest's own chat
+    local want=$1 out
+    for _ in $(seq 1 12); do
+        out=$(gctl messages 20)
+        if jq -r '.chat[]' <<<"$out" | grep -qx "$want"; then
+            echo "  guest reply: $want"
+            return
+        fi
+        gctl wait 4 >/dev/null
+    done
+    fail "never saw the guest reply '$want': $out"
+}
+so_field() { # UUID FIELD(2|3): that player's store field, parsed by uuid
+    awk -F'\t' -v u="$1" -v f="$2" '$1==u {print $f}' "$(sa_store_path)"
+}
+host_line_count() { # LINE: exact occurrences in the host's recent chat (slice 16)
+    ctrl messages 50 | jq -r '.chat[]' | awk -v w="$1" '$0==w {n++} END {print n+0}'
+}
+
+echo "== SO1: LAN guest joins at level 2 and takes its first network (907) =="
+so_lan_out=$(ctrl lan open 0 commands)
+SO_LAN_PORT=$(jq -r '.port // empty' <<<"$so_lan_out")
+echo "  lan open: $so_lan_out"
+[ -n "$SO_LAN_PORT" ] || fail "the host did not open its world to LAN: $so_lan_out"
+SO_HOST_NAME=$(ctrl lan status | jq -r '.host // empty')
+echo "  host player (parsed lan status .host): $SO_HOST_NAME"
+[ -n "$SO_HOST_NAME" ] && [ "$SO_HOST_NAME" != "Guest" ] \
+    || fail "no host player name to target from the guest: '$SO_HOST_NAME'"
+rm -f "$GSOCK"
+HORIZON_HOME=$SCRATCH/guest "$CTL" --socket "$GSOCK" launch \
+    --game "$GAME" --headless --resources "$RES" --no-pause >/dev/null
+sleep 3
+gctl connect "127.0.0.1:$SO_LAN_PORT" Guest >/dev/null
+so_joined=false
+for _ in $(seq 1 30); do
+    if [ "$(gctl status 2>/dev/null | jq -r '.server.joined // false')" = true ] \
+        && [ "$(gctl status 2>/dev/null | jq -r '.server.loaded // false')" = true ]; then
+        so_joined=true
+        break
+    fi
+    sleep 2
+done
+[ "$so_joined" = true ] || fail "the LAN guest never joined the host world"
+gctl command "/list" >/dev/null
+gctl wait 8 >/dev/null
+so_list=$(gctl messages 12 | jq -r '.chat[]' | grep -m1 'players online' || true)
+echo "  guest /list: $so_list"
+case "$so_list" in
+    *"Guest"*) ;;
+    *) fail "the guest /list does not name Guest, so its command path is not proved: $so_list" ;;
+esac
+gsay "fluxnetworks network 907 23 100 18"
+guest_text "Network id set to 907."
+so_a=$(info 23 100 18)
+echo "  plug A after the guest's first join: $so_a"
+[ "$(network_of "$so_a")" = "907" ] || fail "the guest's first join did not put plug A on network 907: $so_a"
+so_guest_uuid=$(awk -F'\t' '$3 ~ /(^|,)907(,|$)/ {print $1}' "$(sa_store_path)")
+echo "  guest uuid (parsed store line joined=907): $so_guest_uuid"
+[ -n "$so_guest_uuid" ] || fail "no store line holds the guest's 907 join: $(cat "$(sa_store_path)")"
+[ "$(so_field "$so_guest_uuid" 2)" = 0 ] \
+    || fail "the guest's fresh store line is not super_admin=0: $(cat "$(sa_store_path)")"
+echo "SETOTHERS-GUEST-JOINED: the LAN guest joined at level 2 (its op-2 first join answered 'Network id set to 907.' in its own chat), plug A read network 907 parsed via the host, and the store holds the guest uuid line with super_admin=0 (file parsed)"
+
+echo "== SO2: the unactivated guest's second distinct join (908) is refused exact =="
+gsay "fluxnetworks network 908 21 100 18"
+guest_text "Network 908 refused: maximumPerPlayer 1 reached."
+so_b=$(info 21 100 18)
+echo "  plug B after the unactivated refusal: $so_b"
+[ "$(network_of "$so_b")" = none ] || fail "the unactivated guest's 908 join moved plug B: $so_b"
+echo "SETOTHERS-UNACTIVATED-REFUSED: the guest's second join under maximumPerPlayer=1 was refused with the exact reply in its own chat while plug B still read network none parsed"
+
+echo "== SO3: the sub-level-3 guest cannot set others (dispatcher refusal, store unchanged) =="
+so_sha_before=$(sha256sum "$(sa_store_path)" | cut -d' ' -f1)
+gsay "fluxnetworks superadmin $SO_HOST_NAME on"
+so_refused=false
+for _ in $(seq 1 12); do
+    if gctl messages 20 | jq -r '.chat[]' | grep -q "Incorrect argument for command"; then
+        so_refused=true
+        break
+    fi
+    gctl wait 4 >/dev/null
+done
+[ "$so_refused" = true ] \
+    || fail "the level-2 guest's set-others attempt was not refused by the dispatcher: $(gctl messages 12 | jq -c .chat)"
+so_sha_after=$(sha256sum "$(sa_store_path)" | cut -d' ' -f1)
+echo "  store sha256 before=$so_sha_before after=$so_sha_after"
+[ "$so_sha_before" = "$so_sha_after" ] \
+    || fail "the sub-level-3 attempt changed the player store: $(cat "$(sa_store_path)")"
+[ "$(so_field "$so_guest_uuid" 2)" = 0 ] \
+    || fail "the sub-level-3 attempt set the guest's flag: $(cat "$(sa_store_path)")"
+echo "SETOTHERS-SUBLEVEL-REFUSED: the level-2 guest's set-others attempt on the host was refused by the dispatcher ('Incorrect argument for command' in its chat, the level-3 usage unreachable), the player store sha256 was byte-identical before and after, and the guest's flag still parsed 0"
+
+echo "== SO4: the level-3+ host sets the named online guest on =="
+# Slice 16: upstream sends the on/off line to the TARGET (FluxCommands.java:52-53),
+# so the guest's own chat carries it and the source (host) window does not gain it.
+so_host_on_before=$(host_line_count "You are now a network super admin")
+echo "  host chat on-line count before: $so_host_on_before"
+say "fluxnetworks superadmin Guest on"
+guest_text "You are now a network super admin"
+so_host_on_after=$(host_line_count "You are now a network super admin")
+echo "  host chat on-line count after: $so_host_on_after"
+[ "$so_host_on_after" = "$so_host_on_before" ] \
+    || fail "the host (source) window gained the on line ($so_host_on_before -> $so_host_on_after); upstream sends it to the target only"
+[ "$(so_field "$so_guest_uuid" 2)" = 1 ] \
+    || fail "the store does not hold super_admin=1 for the guest uuid $so_guest_uuid: $(cat "$(sa_store_path)")"
+if [ "$SELFTEST" = 1 ]; then
+    echo "  SELFTEST: expecting the guest's store flag not to read 1 (this must fail)"
+    [ "$(so_field "$so_guest_uuid" 2)" != 1 ] || fail "SELFTEST inverted-setothers-store: the guest store line read super_admin=1, as it should"
+    fail "SELFTEST inverted-setothers-guest-window: the guest window read the on line, as it should"
+fi
+echo "SETOTHERS-SET: the host's set-others landed the exact on line in the GUEST's own chat (parsed guest messages), the host/source window gained no on line (count $so_host_on_before unchanged, parsed), and the store holds super_admin=1 on the guest uuid's line (file parsed by uuid)"
+
+echo "== SO5: the target joins past the cap (908) =="
+gsay "fluxnetworks network 908 21 100 18"
+guest_text "Network id set to 908."
+so_b=$(info 21 100 18)
+echo "  plug B after the target's bypass join: $so_b"
+[ "$(network_of "$so_b")" = "908" ] || fail "the target's bypass join did not put plug B on network 908: $so_b"
+case ",$(so_field "$so_guest_uuid" 3)," in
+    *",908,"*) ;;
+    *) fail "the guest's joined set does not hold 908: $(cat "$(sa_store_path)")" ;;
+esac
+echo "SETOTHERS-BYPASS: after being set on, the guest's join to network 908 answered exact in its chat, plug B read 908 parsed via the host despite maximumPerPlayer=1, and the guest's store line holds super_admin=1 with 908 joined (file parsed)"
+
+echo "== SO6: the console source (level 4) sets the guest off again =="
+so_host_off_before=$(host_line_count "You are no longer a network super admin")
+so_console_reply=$(ctrl command "fluxnetworks superadmin Guest off")
+echo "  console reply: $so_console_reply"
+# Slice 16: the off line goes to the target guest, not back to the console source.
+guest_text "You are no longer a network super admin"
+if jq -r '.chat[]?' <<<"$so_console_reply" | grep -qx "You are no longer a network super admin"; then
+    fail "the console (source) reply carried the off line; upstream sends it to the target only: $so_console_reply"
+fi
+so_host_off_after=$(host_line_count "You are no longer a network super admin")
+[ "$so_host_off_after" = "$so_host_off_before" ] \
+    || fail "the host window gained an off line from the console set-off ($so_host_off_before -> $so_host_off_after)"
+[ "$(so_field "$so_guest_uuid" 2)" = 0 ] \
+    || fail "the console set-off did not clear the guest's flag: $(cat "$(sa_store_path)")"
+echo "SETOTHERS-CONSOLE-OFF: the console-source set-others off landed the exact off line in the GUEST's own chat (parsed guest messages), neither the console reply nor the host window carried it (parsed), and the guest's store line read super_admin=0 again (file parsed)"
+
+echo "== SO7: with the flag off the guest is refused again (909) =="
+gsay "fluxnetworks network 909 21 100 18"
+guest_text "Network 909 refused: maximumPerPlayer 1 reached."
+so_b=$(info 21 100 18)
+echo "  plug B after the post-console refusal: $so_b"
+[ "$(network_of "$so_b")" = "908" ] || fail "the post-console 909 join moved plug B: $so_b"
+echo "SETOTHERS-REFUSED-AGAIN: the guest's join to 909 after the console set-off was refused with the exact reply in its chat while plug B still read network 908 parsed"
+gctl quit >/dev/null 2>&1 || true
+ctrl lan close >/dev/null 2>&1 || true
+sleep 2
 rewrite_networks_config -1 true 1
 
 # ---- slice 2: "creating flux" ---------------------------------------------------------------
@@ -1898,4 +2063,4 @@ if [ "$SELFTEST" = 1 ]; then
 fi
 echo "CHUNKLOADING-RESTORED: restoring enableChunkLoading=true mid-run re-held the joined plug's chunk (exact device line, network 88, from far again) while the unlinked off-rig chunk stayed unloaded exact"
 
-echo "PASS: redstone between bedrock or a flux block and obsidian becomes flux dust on a left-click (a stone base is refused, an empty press does nothing, 576 redstone gives 512 dust and leaves a stack), all seven carried shaped recipes craft with their declared id and count and consume their ingredients (two wrong patterns stay empty), the two storage upgrades and six config wipes craft with their declared ids and counts and consume their ingredients (four wrong patterns stay empty), an unlinked network moved nothing; joined, the plug drained the source at 120,000 FE/t, the network carried it two blocks to the point, the point filled the receiver, FE was conserved, a point on another network carried nothing, a full receiver refused more, breaking a device keeps its energy/settings (loaded 1234567 FE on network 4242 restored exactly, empty plain, wipe kept energy, upgrade summed six carried basics, and a joined controller kept network 4242 config-only through break and place), a player holding a chargeable stack beside a joined controller gained whole item inserts exactly as the source lost them while a foreign-network controller beside them gained nothing, and wireless slot classes charged the non-selected hotbar, armor and off-hand stacks exactly while the selected stack gained nothing under HOT_BAR only, and the wireless setting persisted per world (store line parsed exact, relaunch charged again with no wireless command re-issued, a never-configured fresh-world profile gained exactly 0), and the block blacklist refused a listed basic storage beside a plug (plug gained exactly 0, source unmoved) while the unlisted control beside it drained and filled at exactly 120,000 FE/t with FE conserved, and the mid-run-reloaded config gates held in game (enableFluxRecipe=false left all 8 redstone in the gap and made no dust while restoring true made the press yield exactly 8 again, and basic_flux_storage on itemBlackListStrings held a joined basic at exactly 0 FE while unlisting it charged the same rig at the proved rate with sourceJ's loss exact, and the [energy] defaultLimit seeded mid-run made a fresh plug read limit 400000 FE/t exact (unseeded control 800000 parsed) while a gargantuan-to-gargantuan rig through it carried exactly 400000 FE/t over both measured windows), and enableChunkLoading held a joined plug's far chunk loaded and transferring at 120000 FE/t with the player out of render range while an unlinked off-rig chunk unloaded exact, released it on a mid-run false reload (exact no-device reads), and re-held it on restoring true"
+echo "PASS: redstone between bedrock or a flux block and obsidian becomes flux dust on a left-click (a stone base is refused, an empty press does nothing, 576 redstone gives 512 dust and leaves a stack), all seven carried shaped recipes craft with their declared id and count and consume their ingredients (two wrong patterns stay empty), the two storage upgrades and six config wipes craft with their declared ids and counts and consume their ingredients (four wrong patterns stay empty), an unlinked network moved nothing; joined, the plug drained the source at 120,000 FE/t, the network carried it two blocks to the point, the point filled the receiver, FE was conserved, a point on another network carried nothing, a full receiver refused more, breaking a device keeps its energy/settings (loaded 1234567 FE on network 4242 restored exactly, empty plain, wipe kept energy, upgrade summed six carried basics, and a joined controller kept network 4242 config-only through break and place), a player holding a chargeable stack beside a joined controller gained whole item inserts exactly as the source lost them while a foreign-network controller beside them gained nothing, and wireless slot classes charged the non-selected hotbar, armor and off-hand stacks exactly while the selected stack gained nothing under HOT_BAR only, and the wireless setting persisted per world (store line parsed exact, relaunch charged again with no wireless command re-issued, a never-configured fresh-world profile gained exactly 0), and the block blacklist refused a listed basic storage beside a plug (plug gained exactly 0, source unmoved) while the unlisted control beside it drained and filled at exactly 120,000 FE/t with FE conserved, and the mid-run-reloaded config gates held in game (enableFluxRecipe=false left all 8 redstone in the gap and made no dust while restoring true made the press yield exactly 8 again, and basic_flux_storage on itemBlackListStrings held a joined basic at exactly 0 FE while unlisting it charged the same rig at the proved rate with sourceJ's loss exact, and the [energy] defaultLimit seeded mid-run made a fresh plug read limit 400000 FE/t exact (unseeded control 800000 parsed) while a gargantuan-to-gargantuan rig through it carried exactly 400000 FE/t over both measured windows), and enableChunkLoading held a joined plug's far chunk loaded and transferring at 120000 FE/t with the player out of render range while an unlinked off-rig chunk unloaded exact, released it on a mid-run false reload (exact no-device reads), and re-held it on restoring true, and the set-others superadmin branch held in game (a level-2 LAN guest refused unactivated at the cap and refused as a sub-level-3 source with the store byte-unchanged, set on by the level-3+ host by exact online name with its uuid store line at super_admin=1, joining past maximumPerPlayer=1 to read its network exact, and set off again by the console source)"

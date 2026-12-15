@@ -3139,21 +3139,295 @@ Skills: superpowers/using-superpowers, writing-plans, test-driven-development, s
 Package: `fluxnetworks.hmod`, **193,422 B**, sha256
 `35faaf79b2343639d9475b6c78d4969c2306fcb71caa141c1799d5d71e1d7140`.
 
+## Slice 15 — set-others superadmin branch proven in game: LAN guest target, host and console sources (evidence-only, still 0.2.15)
+
+**Pin:** Horizon `11cd4438f756aa5ed1fb90802dfde0cf7a9e38be` + horizon-mixins
+`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`, `package_format` 6, `content_api` "0.2".
+**Version unchanged: 0.2.15** (193,422 B, sha256
+`35faaf79b2343639d9475b6c78d4969c2306fcb71caa141c1799d5d71e1d7140`).
+Class `content`, tier `machines`, licence MIT rank 0, unchanged.
+No publishing in this slice (0.2.15 was just published, PR #2134; and
+there is no behaviour change to publish — see below).
+
+### Gate first (measured pre-play, before any edit)
+
+Evidence: `ports/_shared/evidence/fluxnetworks/setothers/gate.md`,
+`probe.sh`, `probe2.log` (probe.log was the first run; its host-name
+parse returned `?`, so probe2 with the name parsed from
+`lan status .host` supersedes it for the sub-level leg); slot status
+at start in `slot-status-start.log` (no fluxnetworks job, no orphan
+lease/shell). Set-others semantics re-cited from the slice-14 gate:
+upstream body gate for others is `(flag || enableSuperAdmin) &&
+source.hasPermission(3)` (`FluxCommands.java:47-50`), branch gate
+level 1 (`:25`), on-change lang lines `gui.fluxnetworks.superadmin.
+on/off`; this port registers the others usage behind the dispatcher
+at level 3 (`Command::op(..., 3)`, `src/lib.rs:1664-1667`), finds
+the target by exact name among online players, reads a console
+source as level 4 (`src/lib.rs:2017-2025`), and persists the flag in
+`players.tsv` (slice-8 route). Harness drive surfaces measured by
+the probe before any e2e edit: a second player **is** drivable
+(`lan open 0 commands` → headless guest client joins as `Guest` at
+level 2, its op-2 join and `/help`/`/list` answering in its own
+chat); the integrated host is a level-3+ source (slice 14 already
+proved host level >= 3 through SA2 at required 3); the console
+source reaches `run_mod_command` (`ctl command` replied
+`{"chat":["You are no longer a network super admin"],"ok":true}`);
+the sub-level-3 refusal is the dispatcher pointer line ending
+`Incorrect argument for command` with the store sha256 unchanged.
+Verdict: drivable on all routes, so this slice is evidence-only —
+the slice-14 implementation already covers the branch unit-tested,
+no code changed, and 0.2.16 (grepped unused in the port proper)
+was not bumped.
+
+### What changed
+
+| File | Change |
+|---|---|
+| `tools/e2e.sh` | SO1–SO7 legs after SA5 (before the `-1` config restore, cap 1 / key on / required 3 still loaded): LAN guest join at level 2, guest first join 907 (store uuid line captured, flag 0), unactivated 908 refusal exact in guest chat, sub-level-3 guest set-others attempt refused by the dispatcher with the store sha256 byte-identical, host set-others on (exact reply, guest uuid line `super_admin=1` parsed by uuid), guest bypass join 908 (plug B reads 908, joined set holds 908), console set-others off (exact reply parsed from the ctl reply), guest 909 refusal exact again; PASS line extended |
+| `fluxnetworks.hmod` | rebuilt twice byte-identical — same bytes as the published 0.2.15 (sha256 above), delivered in the port root |
+
+No source file changed (`src/lib.rs`/`src/runtime.rs` hashes below;
+the launcher export built 2026-12-14 10:07 from the same source
+stands, slice-14 adoption pattern).
+
+### TDD and ladder
+
+No code change, so no red/green cycle: the red-first leg is the
+harness itself (SO1 first run is the probe; the e2e legs are the
+fail-capable assertions). Routing per step (`BUILD_LOCAL` unset
+forwarded first): `cargo test --offline` forwarded
+(`final-test-clippy2.log`: **105 passed**, was 105; the first
+forwarded attempt with `--locked` failed TEST/CLIPPY exit 101
+because the synced remote copy carries no `Cargo.lock` —
+`final-test-clippy.log` — and the retry generated it with the test
+step, after which clippy `--locked` was clean, FMT_EXIT:0 both
+attempts); carry `--check` forwarded exit 0 with only the 7 known
+loot DIFFs (`carry-check.log`). Package builds local
+(`BUILD_LOCAL=1`, slices 12–14 routing: a forwarded build does not
+pull the `.hmod` back): two builds byte-identical and identical to
+the published 0.2.15 (`sdk-build.log`, BUILD1/BUILD2 exit 0 +
+CMP_OK, root file = fresh target file by `cmp`). `check` and `fits`
+forwarded with `HORIZON_SDK_BASE` at the 11cd443 channel
+(`check-fits.log`, CHECK_EXIT:0 FITS_EXIT:0, `11cd443 made for`).
+`verify-sdk-package` 1/1 exit 0 (`verify.log`; its tests line still
+reads the older `sdk-test.log` — the 105 count is
+`final-test-clippy2.log`). Launcher build adopted unchanged (same
+source bytes, export of 2026-12-14 10:07). E2e legs local on that
+export, as slices 12–14.
+
+### In-game proof (launcher-built game, native-11cd443 export)
+
+Evidence `ports/_shared/evidence/fluxnetworks/setothers/`
+(copies in `ports/_shared/evidence/fluxnetworks-e2e/e2e-setothers-*.log`,
+byte-identical): main leg **PASS + EXIT:0** with SO1–SO7 below (and
+SA1–SA5 + NS1–NS4 + CH/EC/FR/WP/WS/WC/CB/BK green in the same run);
+control leg (unmodded game) **FAIL + EXIT:1**
+(`expected fluxnetworks:flux_plug at 23,100,18, got 'minecraft:air'`);
+`SELFTEST=1` **FAIL + EXIT:1** at the earliest inverted assertion
+(NS1 `SELFTEST inverted-networkscap-first`, the slice-14 pattern —
+the SO4 inverted store read sits behind it and asserts the same
+store line). Verbatim SO lines:
+
+```
+SETOTHERS-GUEST-JOINED: the LAN guest joined at level 2 (its op-2 first join answered 'Network id set to 907.' in its own chat), plug A read network 907 parsed via the host, and the store holds the guest uuid line with super_admin=0 (file parsed)
+SETOTHERS-UNACTIVATED-REFUSED: the guest's second join under maximumPerPlayer=1 was refused with the exact reply in its own chat while plug B still read network none parsed
+SETOTHERS-SUBLEVEL-REFUSED: the level-2 guest's set-others attempt on the host was refused by the dispatcher ('Incorrect argument for command' in its chat, the level-3 usage unreachable), the player store sha256 was byte-identical before and after, and the guest's flag still parsed 0
+SETOTHERS-SET: the host's set-others command answered exactly 'You are now a network super admin' (parsed) and the store holds super_admin=1 on the guest uuid's line (file parsed by uuid), the host line unchanged
+SETOTHERS-BYPASS: after being set on, the guest's join to network 908 answered exact in its chat, plug B read 908 parsed via the host despite maximumPerPlayer=1, and the guest's store line holds super_admin=1 with 908 joined (file parsed)
+SETOTHERS-CONSOLE-OFF: the console-source set-others answered exactly 'You are no longer a network super admin' (ctl reply parsed) and the guest's store line read super_admin=0 again (file parsed)
+SETOTHERS-REFUSED-AGAIN: the guest's join to 909 after the console set-off was refused with the exact reply in its chat while plug B still read network 908 parsed
+```
+
+The guest's store line in the run: uuid
+`404198aacc6430219fdf8766c0d0096c` (parsed from the line holding
+joined 907, then tracked by uuid through 0 -> 1 -> 0); sub-level
+attempt store sha256 `1fead342...93ef8c` identical before and after.
+
+### Coverage (set-others, per part)
+
+| Family | State | Where |
+|---|---|---|
+| guest (level 2) joins LAN world; op-2 first join exact, store line created flag 0 | **tested** | SO1 |
+| unactivated target refused at cap 1 (exact reply, device unchanged) | **tested** | SO2 |
+| sub-level-3 source set-others refused (dispatcher exact, store byte-unchanged, flags parsed unchanged) | **tested** | SO3 |
+| level-3+ host source sets named online target on (exact reply, target uuid `super_admin=1` in store) | **tested** | SO4 |
+| target bypasses cap after set-on (908 reads exact, joined set holds it) | **tested** | SO5 |
+| console source (level 4) sets target off (exact reply parsed from ctl reply, store flag 0) | **tested** | SO6 |
+| refusal returns after console set-off (909 exact, device unchanged) | **tested** | SO7 |
+| on/off line routed to the **target** (upstream `FluxCommands.java:52-53`) | **not upstream** | port feeds back to the source (deviation 1) |
+| set-others by an offline name / GameProfile argument | `blocked(no GameProfile argument at pin 11cd443)` | slice-14 deviation 2 stands |
+| creation-owner / GUI / declared-buffer rows | unchanged | slice-14 rows stand, not retried |
+
+### Deviations
+
+1. **The on/off reply is fed back to the source, not the target.**
+   Upstream sends `gui.fluxnetworks.superadmin.on/off` to the target
+   player (`FluxCommands.java:52-53`); this port's `feedback()` is
+   `host.commands().feedback`, which addresses the command source —
+   measured in the probe (host chat held the exact line, guest chat
+   did not) and asserted that way in SO4/SO6. For the self branch
+   source and target are the same player, so SA2–SA5 are unaffected.
+   Recorded here; routing the line to a named player needs a
+   per-player message surface (next slice below), it is not faked.
+2. **The sub-level-3 refusal is the dispatcher's, not the handler's.**
+   Because the others usage registers at level 3, a level-2 source
+   never reaches `may_set_super_admin`: the game answers with its
+   `Incorrect argument for command` pointer line. The handler's
+   `Super admin status refused: ...` port line stays reachable only
+   for a source the dispatcher admits whose level still fails the
+   body rule (unreadable level). SO3 asserts the dispatcher text
+   exact plus the store byte-unchanged, which is the user-visible
+   refusal at this pin.
+3. **Evidence-only slice.** No behaviour changed against 0.2.15, so
+   no bump and no publishing: the package built twice this slice is
+   byte-identical to the published one. The `src/` hashes are
+   `522bd6dc...` (lib.rs) and `aa35a0d3...` (runtime.rs), both
+   unchanged since slice 14.
+
+Skills: superpowers/using-superpowers, writing-plans, test-driven-development, systematic-debugging, verification-before-completion; BeautifulRust/rust-best-practices, rust-review
+
+Package: `fluxnetworks.hmod`, **193,422 B**, sha256
+`35faaf79b2343639d9475b6c78d4969c2306fcb71caa141c1799d5d71e1d7140`
+(unchanged 0.2.15; evidence-only slice, nothing to publish).
+
+## Slice 16 — the superadmin change line goes to the target player; recut to pin 7ec3f5b (0.2.16)
+
+**Pin:** Horizon `7ec3f5b46c2cd06bff377e8080bffef3e7edff19` + horizon-mixins
+`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`, `package_format` 6, `content_api` "0.2",
+launcher 0.2.110. **Version 0.2.16** (0.2.16 verified unused on registry `main` via the
+GitLab API at gate; no open fluxnetworks MR found). Class `content`, tier `machines`,
+licence MIT rank 0, unchanged. No publishing in this slice (orchestrator appends).
+
+### Gate first (measured pre-edit, before any change)
+
+Evidence: `ports/_shared/evidence/fluxnetworks/nextslice16/gate.md` (tail `## Next slice`
+quoted verbatim there). Licence exit 0, dispatch exit 0 (OURS on main — Update route),
+precheck exit 3 (already-ported continuation). Manifest at gate named the retired pin
+`11cd4438…` at version 0.2.15 (193,422 B, `35faaf79…7140`) — predates the campaign pin,
+so this slice recuts first (see below). Queue at gate: 4/5 local slots running, 0 waiting,
+no fluxnetworks orphan; compile steps forwarded first throughout.
+
+Upstream (`FluxCommands.java:47-53`, shallow clone in `_shared/upstream/fluxnetworks`):
+on a successful `setSuperAdmin(enable)` the line goes to the **target** player
+(`player.sendSystemMessage(...)`), never to the source.
+
+Pin surface at `7ec3f5b` — **implement**: `PlayerRef::tell(host, line)`
+(`crates/horizon-mod-vocab/src/host/players.rs:914-918` backend `player_tell`;
+generated `tell` at `mod_api_generated_host.rs:4928`; book example at
+`crates/horizon-mod-api/src/lib.rs:26`). The target `PlayerRef` was already resolved
+in both branches (acting player self-branch; named online player others-branch), so
+no new lookup was needed. Verdict: implement, not
+`blocked(no per-player message surface …)`.
+
+### What changed
+
+| File | Change |
+|---|---|
+| `src/runtime.rs` | `superadmin_change_line(changed, enable) -> Option<&'static str>` (on/off lang line only on an actual change, `FluxCommands.java:49-53` shape) + unit test `only_a_changed_flag_announces_the_new_value` (RED first: forwarded `cargo test` exit 101 `E0425`, `nextslice16/red-forwarded.log`; GREEN after) |
+| `src/lib.rs` | superadmin handler captures the target `PlayerRef`; on change it calls `player.tell(host, Text::literal(line))` on the **target** (source `feedback` only as the no-handle fallback); unchanged sets keep the port's already-settled source lines (standing deviation, next slice below) |
+| `horizon-mod.toml`, `Cargo.toml` | recut `[native] horizon` `11cd4438…` → `7ec3f5b46c…`, version 0.2.15 → **0.2.16**, description names the target announcement. `.horizon/sdk` restaged at 7ec3f5b via `repin-port.sh --apply --bump none` (the first pipeline `fits` failure was the stale 11cd443 SDK staging regenerating `uses.json` at the old pin — restaging, not a source incompatibility, fixed it; no `Block`/`Item` literal adaptation was needed) |
+| `tools/e2e.sh` | SO4/SO6 now assert the exact line in the **guest's own** chat (parsed guest messages) and no gain in the source window (host exact-line count before/after; console reply parsed for SO6); SELFTEST inverts the guest-window read; shared-ctl default → `horizon-7ec3f5b`; `SHARED` resolution tolerates the author-repo layout (hosted runs, attempt 2 below) |
+
+### Ladder (all compile steps forwarded first, `BUILD_LOCAL` unset)
+
+`local-pipeline.sh fluxnetworks` run 1: unit/clippy/build×2/check PASS remote, fmt FAIL
+(import rewrap — fixed by a scoped-local `cargo fmt` write, the forwarded write cannot
+pull sources back), fits FAIL (stale SDK staging, above), verify FAIL (root package still
+the 0.2.15 bytes). After the restage + fmt + rebuild: package built forwarded
+(`nextslice16/build-forwarded.log`, SDK 7ec3f5b) and scoped-local ×2 byte-identical
+(`build-local.log`, `CMP_OK`, root file copied — forwarded builds do not pull the root
+`.hmod` back), `check`/`fits` forwarded exit 0 (`check-fits.log`). Pipeline run 2
+(`evidence/fluxnetworks-pipeline/20261215-122002/`): **OVERALL PASS**, every step remote
+(unit **106 passed**, clippy `-D warnings`, fmt, build×2, check, fits,
+`verify-sdk-package` 1/1, slice-gate, e2e-log-gate). `verify-sdk-package.py` re-run
+standalone: 1/1 exit 0, runtime byte-identical packed-vs-tree.
+
+### In-game proof — Tier G hosted acceptance leg (first attempt, before any local e2e)
+
+Author repo `AdLf0208/flux_networks` exists (registry `source` field). Branch
+`test/github-actions-fluxnetworks` @ `b6266e2` carries the exact slice bytes
+(`src/lib.rs`, `src/runtime.rs`, manifests, `tools/e2e.sh`) + adapted
+`.github/workflows/test-pipeline.yml` (`MOD_ID=fluxnetworks`, `RUN_SELFTEST=true`,
+trigger branch the test branch) + branch `.gitignore`. Diff vs `main`: those 7 files,
+text only, zero new binaries; nothing on `main`, no PR, no publish.
+
+- Attempt 1, run **49515156931**: ladder + released-launcher native-build green at
+  7ec3f5b (unit 106 passed), e2e step failed in 3m53s before launch —
+  `tools/e2e.sh: line 56: cd: .../../_shared: No such file or directory`
+  (harness self-location assumed the campaign tree). Fixed tolerantly in the harness
+  (above), pushed `b6266e2`, redispatched.
+- Attempt 2, run **49515933014**: ladder ✓ 2m22s, e2e job ✓ 15m35s — released launcher
+  0.2.110 native-build `EXIT:0` direct (no pin-built retry), default leg
+  **PASS + EXIT:0**, inverted `SELFTEST=1` leg **FAIL + EXIT:1**
+  (`SELFTEST inverted-networkscap-first`, the standing earliest inversion).
+  Verbatim SO16 lines from the hosted default log:
+
+```
+host chat on-line count before: 0
+guest reply: You are now a network super admin
+host chat on-line count after: 0
+SETOTHERS-SET: the host's set-others landed the exact on line in the GUEST's own chat (parsed guest messages), the host/source window gained no on line (count 0 unchanged, parsed), and the store holds super_admin=1 on the guest uuid's line (file parsed by uuid)
+guest reply: You are no longer a network super admin
+SETOTHERS-CONSOLE-OFF: the console-source set-others off landed the exact off line in the GUEST's own chat (parsed guest messages), neither the console reply nor the host window carried it (parsed), and the guest's store line read super_admin=0 again (file parsed)
+```
+
+Logs mirrored to `ports/_shared/evidence/github-actions-probes/fluxnetworks/run-49515933014/`
+(text only) and copied into `evidence/fluxnetworks-e2e/e2e-slice16-gh-{launcher,selftest}.log`;
+`check-e2e-logs.py fluxnetworks-e2e --strict` **47/47 ok, exit 0**. The control phase
+(ids unknown without the package) ran inside the hosted default leg. **No local leased
+e2e was run**: the harness has zero screenshot calls (no vision claim — parsed-state
+only), and the hosted PASS is the acceptance leg per the 2026-12-15 policy; the local
+self-branch SA legs are inside the same hosted run (SA section green before SO).
+
+### Deviations
+
+1. **Unchanged-flag lines stay source-routed port lines.** Upstream sends nothing when
+   `setSuperAdmin` reports no change; the port still answers
+   `You are already a network super admin.` / `You are not a network super admin.` to the
+   source. Only the changed on/off line moved (this slice). Next slice below.
+2. **Recut inside the slice.** The package predated the campaign pin; the manifest pin
+   flip + SDK restage landed with the behaviour change under one version (0.2.16), so
+   the published bytes differ from 0.2.15 by pin, version, description and the routing
+   fix together. No other 7ec3f5b surface adaptation was needed (fits green after the
+   restage; the enumerated breaking subset is untouched by this port).
+3. **Artefact cleanup (2026-12-15 ruling): nothing to delete.** No local or remote game
+   export/native build was created or used this slice (hosted acceptance; forwarded
+   compile steps only) — checked `~/.cache/horizon-e2e/{7ec3f5b,11cd443}/fluxnetworks*`
+   local (only the pre-existing Dec-14 11cd443 dir, not this slice's) and the remote
+   cache (no fluxnetworks entry), and `ports/fluxnetworks/target/` (no `*.per-port`).
+   Slot stage/target caches untouched.
+
+### Changelog for 0.2.16
+
+> Super admin changes are now announced to the player whose flag changed, as upstream
+> sends gui.fluxnetworks.superadmin.on/off to the target (FluxCommands.java:52-53):
+> a host setting a named LAN guest on lands the exact line in the guest window only,
+> and the source window gains nothing. The package is also recut to Horizon pin
+> 7ec3f5b. Proven hosted (GitHub Actions run 49515933014, released launcher 0.2.110
+> native-build EXIT:0): full scenario PASS + EXIT:0 with the guest-window SO4/SO6
+> lines parsed exact and the host count unchanged, inverted SELFTEST EXIT:1, ladder
+> 106 tests, check and fits (pin) exit 0, verify-sdk-package 1/1. Package 194195 B,
+> sha256 0409b83d93330bbfae8145485cf79532fea4f6efbacb27e84c0573126c92f47a.
+
+Skills: superpowers/using-superpowers, writing-plans, test-driven-development, systematic-debugging, verification-before-completion; BeautifulRust/rust-best-practices
+
+Package: `fluxnetworks.hmod`, **194,195 B**, sha256
+`0409b83d93330bbfae8145485cf79532fea4f6efbacb27e84c0573126c92f47a`.
+
 ## Next slice
 
-Prove the set-others superadmin branch in game. Slice 14 gated and
-implemented it (`Command::op(..., 3)`, exact online-name lookup,
-console source as level 4, `may_set_super_admin` unit-tested), but
-the e2e drives only the self branch (SA1-SA5) and the coverage table
-marks set-others "not tested in game". It fits the `machines` tier:
-no new surface, only a second harness player (or the console source
-path) against the existing store. In-game assertion: with the key on,
-a level-3+ source sets a named online target on (the target's parsed
-reply is the exact on-line, the store file holds `super_admin=1` for
-the target's uuid), the target then joins past `maximumPerPlayer=1`
-(reads exact) while an unactivated player is still refused exact,
-and a source below level 3 cannot set others (refusal parsed, store
-unchanged); SELFTEST inverting the store read. If a second player
-cannot be driven by the harness at this pin, record
-`blocked(<exact missing surface>)` for the target-side legs and keep
-the console-source legs.
+Align unchanged-flag sets with upstream silence. Slice 16 routed the changed
+line to the target; an unchanged set still answers the port's
+`You are already a network super admin.` / `You are not a network super admin.`
+to the source (`src/lib.rs` unchanged branch), while upstream sends nothing
+when `setSuperAdmin` reports no change (`FluxCommands.java:49-53` gate).
+It fits the `machines` tier: no new gameplay, only the reply rule of the
+existing command against the existing store, and the pure half already
+exists (`superadmin_change_line(false, ..) == None`, slice 16). Gate first:
+confirm no harness leg depends on the already-settled wordings (grep the
+SO/SA rig), then drop the two port lines (keep the refusal/usage lines,
+which upstream also sends). In-game assertion if gated: setting an
+already-on guest on again (host source, SO rig) adds no exact line to the
+guest, host or console windows (parsed counts before/after, store sha256
+byte-identical), SELFTEST inverting the guest-window count; the changed
+on/off legs (SA2/SO4/SO6) stay green in the same run.
