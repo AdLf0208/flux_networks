@@ -23,37 +23,44 @@
 
 pub mod runtime;
 
-use std::collections::BTreeMap;
-use std::sync::{Mutex, OnceLock};
+use std::collections::{BTreeMap, HashSet};
+use std::sync::{LazyLock, Mutex, OnceLock};
 
 use mod_api::{
-    self, BlockDropsEvent, BlockEntityEvent, BlockEntityPart, BlockEntityTickEvent,
-    BlockEntityTickReply, BlockEntityTicksEvent, BlockKey, BlockPart, BlockState, BlockUpdateFlags,
-    Command, CommandArgumentValue, CommandInvocation, ComponentId, ComponentTypesEvent, Compound,
-    Config, ConfigKind, ConfigLoadingEvent, ConfigPath, ConfigReloadingEvent, CraftingGrid,
-    CraftingRecipeCodec, CraftingRecipeKind, Direction, ENERGY, EnergyHandler, Flow, GameMode,
-    Hand, Hooks, Host, HostBlockStates, HostSide, HostTransaction, ITEM_ENERGY, Identifier,
-    ItemComponentHandler, ItemKey, ItemPlace, ItemStack, LeftClickBlockEvent, LevelHost, LevelRef,
-    LevelSide, LevelTickPostEvent, ModEnergyBuffer, ParticleKey, ParticleOptions,
-    PlayerTickPostEvent, RandomSource, RegisterCommandsEvent, RegisterConfigsEvent, Registrar,
-    RegistrationContext, RunModCommandEvent, ServerHost, ServerStartedEvent, ServerStoppingEvent,
-    SoundSource, Tag, TagsUpdatedEvent, Text, TicketController, TicketOwner, Transaction,
-    ValidateTicketsEvent, WorldLifecycleEvent, WorldPhase, move_energy,
+    self, BlockDropsEvent, BlockEntityEvent, BlockEntityPart, BlockEntityRef, BlockEntityTickEvent,
+    BlockEntityTickReply, BlockEntityTicksEvent, BlockKey, BlockPart, BlockSide, BlockState,
+    BlockUpdateFlags, Command, CommandArgumentValue, CommandInvocation, ComponentId,
+    ComponentTypesEvent, Compound, Config, ConfigKind, ConfigLoadingEvent, ConfigPath,
+    ConfigReloadingEvent, CraftingGrid, CraftingRecipeCodec, CraftingRecipeKind, Direction, ENERGY,
+    EnergyHandler, Flow, FluidKey, GameMode, Hand, Hooks, Host, HostBlockStates, HostSide,
+    HostTransaction, ITEM_ENERGY, Identifier, ItemComponentHandler, ItemKey, ItemPlace, ItemStack,
+    LeftClickBlockEvent, LevelHost, LevelRef, LevelSide, LevelTickPostEvent, LevelTicksHost,
+    ModEnergyBuffer, NeighborChangedEvent, ParticleKey, ParticleOptions, PlayerTickPostEvent,
+    RandomSource, RegisterCommandsEvent, RegisterConfigsEvent, Registrar, RegistrationContext,
+    RunModCommandEvent, ServerHost, ServerStartedEvent, ServerStoppingEvent, SoundSource,
+    StateForPlacementEvent, Tag, TagsUpdatedEvent, Text, TicketController, TicketOwner,
+    Transaction, ValidateTicketsEvent, WorldLifecycleEvent, WorldPhase, move_energy,
 };
 
 use crate::runtime::{
-    BASIC_CAPACITY, BASIC_TRANSFER, BlacklistConfig, ConfigWipe, ControllerConfig, DEFAULT_LIMIT,
-    Device, DeviceCarry, DeviceKind, EnergyConfig, GARGANTUAN_CAPACITY, GARGANTUAN_TRANSFER,
-    GapAfter, HERCULEAN_CAPACITY, HERCULEAN_TRANSFER, INVALID_NETWORK, NetworksConfig,
-    PRI_GAIN_MAX, PatternCell, PlayerRecord, ServerConfig, StorageUpgrade, SuperadminReply,
-    WirelessPhase, WirelessSetting, WirelessSlot, block_blacklisted, carried_controller_with,
-    carried_device, charge_room, clamp_priority, clamp_stored_energy, comparator_strength,
-    created_dust, creation_particles, format_player_store, format_server_config,
-    format_wireless_store, gap_after, is_player_super_admin, item_blacklisted, keeps_chunk_loaded,
-    may_join_network, may_set_super_admin, network_refusal_line, parse_player_store,
-    parse_server_config, parse_wireless_store, plan_cycle, plug_pull, point_push, pull_cap,
-    storage_config_source, storage_item_buffer, summed_energy, superadmin_reply,
-    wipe_preserves_energy, wireless_demand, wireless_phase, wireless_player_slots,
+    AccessLevel, BASIC_CAPACITY, BASIC_TRANSFER, BlacklistConfig, ConfigWipe, ControllerConfig,
+    DEFAULT_LIMIT, Device, DeviceCarry, DeviceKind, EnergyConfig, GARGANTUAN_CAPACITY,
+    GARGANTUAN_TRANSFER, GapAfter, HERCULEAN_CAPACITY, HERCULEAN_TRANSFER, INVALID_NETWORK,
+    JoinAccess, MemberAction, MemberChange, NetworkCreation, NetworkSecurity, NetworkStatistics,
+    NetworksConfig, PRI_GAIN_MAX, PatternCell, PlayerRecord, SIDE_PROPERTIES, SecurityLevel,
+    ServerConfig, StorageUpgrade, SuperadminReply, WirelessChange, WirelessPhase, WirelessSetting,
+    WirelessSlot, access_of, block_blacklisted, carried_controller_with, carried_device,
+    change_member, change_wireless, charge_room, clamp_priority, clamp_stored_energy,
+    comparator_strength, connection_mask, created_dust, creation_particles, format_network_store,
+    format_player_store, format_security_store, format_server_config, format_wireless_store,
+    gap_after, is_player_super_admin, item_blacklisted, join_access, keeps_chunk_loaded,
+    live_buffer_extract, live_buffer_insert, live_device_sizes, may_create_network,
+    may_set_super_admin, network_refusal_line, owned_network_count, parse_network_store,
+    parse_player_store, parse_security_store, parse_server_config, parse_wireless_store,
+    placement_waterlogged, plan_cycle, plug_pull, point_push, pull_cap, side_connected,
+    storage_config_source, storage_item_buffer, storage_item_capacity, summed_energy,
+    superadmin_reply, surge_toggle, wipe_preserves_energy, wireless_demand, wireless_phase,
+    wireless_player_slots, wireless_rejected,
 };
 
 /// The five devices (`RegistryBlocks` in the jar): a plug, a point and the three storages.
@@ -89,6 +96,12 @@ struct CreationKeys {
 
 static CREATION_KEYS: OnceLock<CreationKeys> = OnceLock::new();
 
+/// The water fluid key, resolved at registration (`Registrar::fluid_key`):
+/// the placement hook receives only a `LevelHost`, which cannot name a
+/// fluid, so the key `state_for_placement` compares against is cached here
+/// (mekanism's washer precedent).
+static WATER_KEY: OnceLock<FluidKey> = OnceLock::new();
+
 /// Answer of the readout when the position holds no device (byte-identical to 0.1.0, which the
 /// e2e asserts on).
 const NO_DEVICE: &str = "No Flux Networks device there.";
@@ -114,6 +127,15 @@ fn device_kind(block: &str) -> Option<DeviceKind> {
 }
 
 /// `FluxStorageHandler.Basic/Herculean/Gargantuan`: capacity and transfer.
+/// A storage item's live capacity under the current `[energy]`
+/// seed (slice 19; upstream reads the capacity statics per call).
+/// Falls back to the tier default off-tier (unreachable for the
+/// registered storage items and crafting results, which are tiers).
+fn live_storage_capacity(block: &str) -> i32 {
+    storage_item_capacity(&server_config_snapshot().energy, block)
+        .unwrap_or_else(|| storage_sizes(block).0)
+}
+
 fn storage_sizes(block: &str) -> (i32, i32) {
     match block {
         HERCULEAN_STORAGE => (HERCULEAN_CAPACITY, HERCULEAN_TRANSFER),
@@ -397,14 +419,25 @@ fn controller_config_from_energy(nbt: &Compound, energy: &EnergyConfig) -> Contr
     config
 }
 
+/// A controller buffer's capacity under an `[energy]` table: the same
+/// `live_device_sizes` derivation its dynamic handler answers with
+/// (slice 21), so readout, cycle accounting and carry all read the
+/// seeded capacity the handler enforces instead of the frozen default.
+fn live_controller_capacity(energy: &EnergyConfig) -> i32 {
+    live_device_sizes(energy, CONTROLLER).map_or(DEFAULT_LIMIT, |(capacity, _)| capacity)
+}
+
 /// A controller's status line: its demand buffer and sampled want like a
 /// point's (slice 6 — it declares the buffer now), the network a player
-/// joined it to read back exact, and the surge priority answered as a
-/// device's readout answers it.
+/// joined it to read back exact, the surge priority answered as a
+/// device's readout answers it, and slice 27 the network's statistics (the
+/// GUI statistics tab upstream; the fields `NetworkStatistics` keeps).
 fn controller_status_line(
     config: &ControllerConfig,
+    capacity: i32,
     buffer: i32,
     wants: i32,
+    stats: &NetworkStatistics,
     pos: [i32; 3],
     time: i64,
 ) -> String {
@@ -419,8 +452,25 @@ fn controller_status_line(
         config.priority
     };
     format!(
-        "Flux Controller at {},{},{}: {}/{} FE (network {}, limit {} FE/t, priority {}, wants {}, t={})",
-        pos[0], pos[1], pos[2], buffer, DEFAULT_LIMIT, network, config.limit, priority, wants, time
+        "Flux Controller at {},{},{}: {}/{} FE (network {}, limit {} FE/t, priority {}, wants {}, stats in={} out={} plugs={} points={} controllers={} storages={} buffer={} stored={}, t={})",
+        pos[0],
+        pos[1],
+        pos[2],
+        buffer,
+        capacity,
+        network,
+        config.limit,
+        priority,
+        wants,
+        stats.energy_input,
+        stats.energy_output,
+        stats.plugs,
+        stats.points,
+        stats.controllers,
+        stats.storages,
+        stats.total_buffer,
+        stats.total_energy,
+        time
     )
 }
 
@@ -473,23 +523,15 @@ fn controller_carry_patch(carry: &ControllerConfig, type_id: &str, energy: i32) 
 struct StorageEnergy {
     place: ItemPlace,
     block: &'static str,
-    capacity: i32,
     max_insert: i32,
     max_extract: i32,
 }
 
 impl StorageEnergy {
-    fn new(
-        place: ItemPlace,
-        block: &'static str,
-        capacity: i32,
-        max_insert: i32,
-        max_extract: i32,
-    ) -> Self {
+    fn new(place: ItemPlace, block: &'static str, max_insert: i32, max_extract: i32) -> Self {
         Self {
             place,
             block,
-            capacity,
             max_insert,
             max_extract,
         }
@@ -512,12 +554,12 @@ impl StorageEnergy {
         }
     }
 
-    /// What the item holds, clamped into its tier.
+    /// What the item holds, clamped into its (live) tier capacity.
     fn held(&self, host: &mut dyn ServerHost) -> i32 {
         let held = self
             .payload(host)
             .map_or(0, |payload| payload_energy(&payload));
-        held.clamp(0, self.capacity.max(0))
+        held.clamp(0, live_storage_capacity(self.block).max(0))
     }
 
     /// Rewrites the item as holding `energy` (payload first, then the
@@ -560,7 +602,10 @@ impl EnergyHandler for StorageEnergy {
     }
 
     fn capacity(&self, _host: &mut dyn ServerHost) -> u32 {
-        u32::try_from(self.capacity.max(0)).unwrap_or(0)
+        // Slice 19: live under the `[energy]` seed, as upstream's
+        // `getMaxEnergyStorage()` reads the statics per call. The
+        // per-call transfer stays the register-captured tier value.
+        u32::try_from(live_storage_capacity(self.block).max(0)).unwrap_or(0)
     }
 
     fn insert(&self, host: &mut dyn ServerHost, tx: &Transaction, amount: u32) -> u32 {
@@ -568,7 +613,7 @@ impl EnergyHandler for StorageEnergy {
         let offer = i32::try_from(amount)
             .unwrap_or(i32::MAX)
             .min(self.max_insert);
-        let moved = charge_room(held, self.capacity, offer);
+        let moved = charge_room(held, live_storage_capacity(self.block), offer);
         match moved {
             0 => 0,
             moved => u32::try_from(self.rewrite(host, tx, held.saturating_add(moved), moved))
@@ -587,6 +632,178 @@ impl EnergyHandler for StorageEnergy {
             0 => 0,
             moved => u32::try_from(self.rewrite(host, tx, held.saturating_sub(moved), moved))
                 .unwrap_or(0),
+        }
+    }
+}
+
+/// Slice 20: the plug's dynamic energy handler, replacing its frozen
+/// `block_energy` declaration. Amount lives in the same BE `energy`
+/// int the declaration handler used; capacity is the live seeded
+/// `defaultLimit` and the per-call limit is the persisted `limit`
+/// int (or that seed) — `device_from_energy`'s plug derivation,
+/// read per call. Writes go through `merge_data`, which journals
+/// under the caller's transaction (gate checklist at
+/// `evidence/fluxnetworks/dynblockcap/gate.md`).
+struct DynamicPlugEnergy {
+    side: BlockSide,
+}
+
+impl DynamicPlugEnergy {
+    /// The plug's block entity, live: none while it ticks — the
+    /// host lookup itself takes the ticking placeholder out of the
+    /// world, which is the declaration route's refusal, replicated
+    /// without a kind re-check (the provider is keyed by plug kind).
+    fn entity(&self, host: &dyn ServerHost) -> Option<BlockEntityRef> {
+        host.block_entity(self.side.level, self.side.pos)
+    }
+
+    /// `(held, live capacity, live limit)` for the plug at this side.
+    fn live(&self, host: &dyn ServerHost) -> Option<(i32, i32, i32)> {
+        let entity = self.entity(host)?;
+        let nbt = entity.data(host)?;
+        let seeded = server_config_snapshot().energy.default_limit;
+        Some((
+            read_int(&nbt, "energy").max(0),
+            seeded,
+            read_int_or(&nbt, "limit", seeded),
+        ))
+    }
+
+    /// Write the `energy` int through the transaction-journaled merge.
+    fn write(&self, host: &mut dyn ServerHost, after: i32) -> bool {
+        let Some(entity) = self.entity(&*host) else {
+            return false;
+        };
+        let mut patch = Compound::new();
+        patch.insert("energy".into(), Tag::Int(after));
+        entity
+            .merge_data(host, patch)
+            .ok()
+            .is_some_and(|changed| changed)
+    }
+}
+
+impl EnergyHandler for DynamicPlugEnergy {
+    fn amount(&self, host: &mut dyn ServerHost) -> u32 {
+        u32::try_from(self.live(&*host).map_or(0, |(held, _, _)| held)).unwrap_or(0)
+    }
+
+    fn capacity(&self, host: &mut dyn ServerHost) -> u32 {
+        u32::try_from(
+            self.live(&*host)
+                .map_or(0, |(_, capacity, _)| capacity.max(0)),
+        )
+        .unwrap_or(0)
+    }
+
+    fn insert(&self, host: &mut dyn ServerHost, _tx: &Transaction, amount: u32) -> u32 {
+        let Some((held, capacity, limit)) = self.live(&*host) else {
+            return 0;
+        };
+        let offered = i32::try_from(amount).unwrap_or(i32::MAX);
+        let moved = live_buffer_insert(held, capacity, limit, offered);
+        if moved > 0 && self.write(host, held.saturating_add(moved)) {
+            u32::try_from(moved).unwrap_or(0)
+        } else {
+            0
+        }
+    }
+
+    fn extract(&self, host: &mut dyn ServerHost, _tx: &Transaction, amount: u32) -> u32 {
+        let Some((held, _, limit)) = self.live(&*host) else {
+            return 0;
+        };
+        let asked = i32::try_from(amount).unwrap_or(i32::MAX);
+        let moved = live_buffer_extract(held, limit, asked);
+        if moved > 0 && self.write(host, held.saturating_sub(moved)) {
+            u32::try_from(moved).unwrap_or(0)
+        } else {
+            0
+        }
+    }
+}
+
+/// Slice 21: the generalized dynamic handler for the point, the
+/// storages and the controller — the plug handler's shape with the
+/// per-kind live derivation (`live_device_sizes`: seeded tier pair
+/// for storages, seeded `defaultLimit` pair for point/controller)
+/// in place of the plug's inline pair. The plug keeps its slice-20
+/// handler byte-stable; this one serves the remaining kinds.
+struct DynamicDeviceEnergy {
+    side: BlockSide,
+    block: &'static str,
+}
+
+impl DynamicDeviceEnergy {
+    fn entity(&self, host: &dyn ServerHost) -> Option<BlockEntityRef> {
+        host.block_entity(self.side.level, self.side.pos)
+    }
+
+    /// `(held, live capacity, live limit)`: capacity and the limit
+    /// seed from the live `[energy]` config for this block kind;
+    /// the limit itself is the persisted BE `limit` int or that seed
+    /// (`device_from_energy`'s derivation, per kind).
+    fn live(&self, host: &dyn ServerHost) -> Option<(i32, i32, i32)> {
+        let entity = self.entity(host)?;
+        let nbt = entity.data(host)?;
+        let config = server_config_snapshot().energy;
+        let (capacity, transfer_seed) = live_device_sizes(&config, self.block)?;
+        Some((
+            read_int(&nbt, "energy").max(0),
+            capacity,
+            read_int_or(&nbt, "limit", transfer_seed),
+        ))
+    }
+
+    fn write(&self, host: &mut dyn ServerHost, after: i32) -> bool {
+        let Some(entity) = self.entity(&*host) else {
+            return false;
+        };
+        let mut patch = Compound::new();
+        patch.insert("energy".into(), Tag::Int(after));
+        entity
+            .merge_data(host, patch)
+            .ok()
+            .is_some_and(|changed| changed)
+    }
+}
+
+impl EnergyHandler for DynamicDeviceEnergy {
+    fn amount(&self, host: &mut dyn ServerHost) -> u32 {
+        u32::try_from(self.live(&*host).map_or(0, |(held, _, _)| held)).unwrap_or(0)
+    }
+
+    fn capacity(&self, host: &mut dyn ServerHost) -> u32 {
+        u32::try_from(
+            self.live(&*host)
+                .map_or(0, |(_, capacity, _)| capacity.max(0)),
+        )
+        .unwrap_or(0)
+    }
+
+    fn insert(&self, host: &mut dyn ServerHost, _tx: &Transaction, amount: u32) -> u32 {
+        let Some((held, capacity, limit)) = self.live(&*host) else {
+            return 0;
+        };
+        let offered = i32::try_from(amount).unwrap_or(i32::MAX);
+        let moved = live_buffer_insert(held, capacity, limit, offered);
+        if moved > 0 && self.write(host, held.saturating_add(moved)) {
+            u32::try_from(moved).unwrap_or(0)
+        } else {
+            0
+        }
+    }
+
+    fn extract(&self, host: &mut dyn ServerHost, _tx: &Transaction, amount: u32) -> u32 {
+        let Some((held, _, limit)) = self.live(&*host) else {
+            return 0;
+        };
+        let asked = i32::try_from(amount).unwrap_or(i32::MAX);
+        let moved = live_buffer_extract(held, limit, asked);
+        if moved > 0 && self.write(host, held.saturating_sub(moved)) {
+            u32::try_from(moved).unwrap_or(0)
+        } else {
+            0
         }
     }
 }
@@ -926,7 +1143,7 @@ impl CraftingRecipeKind for StorageKind {
             let config = storage_config_source(&energies)
                 .and_then(|source| grid.cells[source].as_ref())
                 .and_then(stack_config);
-            let (capacity, _) = storage_sizes(upgrade.result());
+            let capacity = live_storage_capacity(upgrade.result());
             let payload = entity_payload(
                 upgrade.result(),
                 clamp_stored_energy(total, capacity),
@@ -1002,7 +1219,7 @@ impl CraftingRecipeKind for WipeKind {
         if wipe_preserves_energy(source.is_some(), is_storage)
             && let Some(total) = carried
         {
-            let (capacity, _) = storage_sizes(wipe.result());
+            let capacity = live_storage_capacity(wipe.result());
             let payload = entity_payload(wipe.result(), clamp_stored_energy(total, capacity), None);
             if !attach_entity_payload(&mut out, payload) {
                 return None;
@@ -1117,13 +1334,16 @@ fn subcommand(literals: &[String]) -> Option<Subcommand> {
         "energy" => Some(Subcommand::Energy),
         "network" => Some(Subcommand::Network),
         "priority" => Some(Subcommand::Priority),
+        "surge" => Some(Subcommand::Surge),
         "wireless" => Some(Subcommand::Wireless),
         "superadmin" => Some(Subcommand::Superadmin),
+        "member" => Some(Subcommand::Member),
+        "security" => Some(Subcommand::Security),
         _ => None,
     }
 }
 
-/// The four usages `/fluxnetworks` answers.
+/// The usages `/fluxnetworks` answers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Subcommand {
     /// Read a device back.
@@ -1134,15 +1354,40 @@ enum Subcommand {
     Network,
     /// Set a device's priority (also the configurator's).
     Priority,
+    /// Toggle a device's surge mode (`/fluxnetworks surge`), upstream's
+    /// configurator switch.
+    Surge,
     /// Set the caller's own wireless network/mode (upstream's client packet).
     Wireless,
     /// Toggle super admin for the caller or a named player (upstream's
     /// `/fluxnetworks superadmin`, slice 14).
     Superadmin,
+    /// Add, re-level or remove a network member (upstream's member GUI tab,
+    /// slice 31).
+    Member,
+    /// Set a network's security level and password (upstream's network edit
+    /// packet, slice 31).
+    Security,
 }
 
 /// Positions queued for this tick's network pass, by level.
 static QUEUE: Mutex<Vec<(LevelRef, [i32; 3])>> = Mutex::new(Vec::new());
+
+/// Connectors whose neighbour set changed since their connection booleans
+/// were last recomputed (slice 25): `neighbor_changed` runs on a
+/// `LevelTicksHost`, which can neither read capabilities nor write state,
+/// so it only queues here and the level pass recomputes. Keyed by
+/// dimension (the hook carries no `LevelRef`).
+type ConnectionSet = HashSet<(String, [i32; 3])>;
+
+static CONNECTION_DIRTY: LazyLock<Mutex<ConnectionSet>> =
+    LazyLock::new(|| Mutex::new(HashSet::new()));
+
+/// Connectors recomputed at least once since load: a first-seen connector
+/// is always recomputed in the pass (upstream's `onFirstTick`), covering
+/// placement and chunk reload, where no neighbour change fires.
+static CONNECTION_KNOWN: LazyLock<Mutex<ConnectionSet>> =
+    LazyLock::new(|| Mutex::new(HashSet::new()));
 
 /// `ServerFluxNetwork.mBufferLimiter`: what each network asked for in its last cycle, so a plug
 /// does not pull energy nothing wants. Keyed by `(level, network id)`, and bounded: the operator
@@ -1154,19 +1399,19 @@ const LIMITER_CAP: usize = 256;
 
 /// A small FIFO-bounded map: one value per key, and at most [`LIMITER_CAP`] keys.
 #[derive(Default)]
-struct BoundedLimiter<K> {
-    entries: Vec<(K, i32)>,
+struct BoundedMap<K, V> {
+    entries: Vec<(K, V)>,
 }
 
-impl<K: PartialEq> BoundedLimiter<K> {
-    fn get(&self, key: &K) -> i32 {
+impl<K: PartialEq, V: Copy + Default> BoundedMap<K, V> {
+    fn get(&self, key: &K) -> V {
         self.entries
             .iter()
             .find(|(stored, _)| stored == key)
-            .map_or(0, |(_, value)| *value)
+            .map_or_else(V::default, |(_, value)| *value)
     }
 
-    fn set(&mut self, key: K, value: i32) {
+    fn set(&mut self, key: K, value: V) {
         if let Some((_, stored)) = self.entries.iter_mut().find(|(stored, _)| *stored == key) {
             *stored = value;
             return;
@@ -1188,7 +1433,10 @@ impl<K: PartialEq> BoundedLimiter<K> {
     }
 }
 
-static LIMITER: Mutex<BoundedLimiter<(LevelRef, i32)>> = Mutex::new(BoundedLimiter {
+/// The limiter's table: an `i32` per network.
+type BoundedLimiter<K> = BoundedMap<K, i32>;
+
+static LIMITER: Mutex<BoundedLimiter<(LevelRef, i32)>> = Mutex::new(BoundedMap {
     entries: Vec::new(),
 });
 
@@ -1204,6 +1452,28 @@ fn set_limiter(level: LevelRef, network: i32, value: i32) {
         .lock()
         .expect("the limiter lock is held for one write")
         .set((level, network), value);
+}
+
+/// The networks' transfer statistics (slice 27), upstream's
+/// `NetworkStatistics` per network: the same key and the same bound as the
+/// limiter, since the operator command can number networks indefinitely.
+static NETWORK_STATS: Mutex<BoundedMap<(LevelRef, i32), NetworkStatistics>> =
+    Mutex::new(BoundedMap {
+        entries: Vec::new(),
+    });
+
+fn stats_of(level: LevelRef, network: i32) -> NetworkStatistics {
+    NETWORK_STATS
+        .lock()
+        .expect("the statistics lock is held for one read")
+        .get(&(level, network))
+}
+
+fn set_stats(level: LevelRef, network: i32, stats: NetworkStatistics) {
+    NETWORK_STATS
+        .lock()
+        .expect("the statistics lock is held for one write")
+        .set((level, network), stats);
 }
 
 /// Per-player persisted records (slice 14): the super-admin flag and
@@ -1255,6 +1525,7 @@ fn mutate_player_record(player: u128, apply: impl FnOnce(&mut PlayerRecord) -> b
     changed
 }
 
+#[cfg(test)]
 fn joined_networks(player: u128) -> Vec<i32> {
     player_record(player).joined
 }
@@ -1322,6 +1593,188 @@ fn save_player_store(host: &dyn ServerHost) {
     let _ = host
         .world_data_files()
         .write(&path, format_player_store(&player_snapshot()).as_bytes());
+}
+
+/// The persisted creation records' file (slice 18), the same
+/// world-data route as `players.tsv`: `<save>/horizon-mod-data/
+/// fluxnetworks/networks.tsv`, one `<id>\t<owner|->` line per record.
+/// Upstream persists its network records in the level SavedData
+/// (`FluxNetworkData.java:31,73`); the port's creation moment is a
+/// player's first assignment of the id (notes slice 18).
+const NETWORKS_STORE_FILE: &str = "networks.tsv";
+
+/// Creation-record bound, the player store's FIFO shape: past the
+/// cap the oldest record is evicted and that id next assigns as a
+/// fresh creation. Upstream's map is unbounded; the bound only
+/// bites on worlds with thousands of distinct network ids.
+const NETWORKS_CAP: usize = 4096;
+
+static NETWORK_CREATIONS: Mutex<Vec<NetworkCreation>> = Mutex::new(Vec::new());
+
+/// This world's persisted creation records (empty when the file is
+/// missing or unreadable — the store rule, never a failed open).
+fn load_network_store(host: &dyn ServerHost) -> Vec<NetworkCreation> {
+    let Ok(path) = ConfigPath::new(NETWORKS_STORE_FILE) else {
+        return Vec::new();
+    };
+    match host.world_data_files().read(&path) {
+        Ok(bytes) => parse_network_store(&String::from_utf8_lossy(&bytes)),
+        Err(_) => Vec::new(),
+    }
+}
+
+/// Write the creation records to this world's store file at once
+/// (the player-store rule; a refused write retries on the next flush).
+fn save_network_store(host: &dyn ServerHost) {
+    let Ok(path) = ConfigPath::new(NETWORKS_STORE_FILE) else {
+        return;
+    };
+    let records = NETWORK_CREATIONS
+        .lock()
+        .expect("the network-store lock is held for one write")
+        .clone();
+    let _ = host
+        .world_data_files()
+        .write(&path, format_network_store(&records).as_bytes());
+}
+
+/// Replace this world's creation records, never merged (the
+/// player-store rule), FIFO-evicting the oldest past the cap.
+fn replace_network_creations(records: Vec<NetworkCreation>) {
+    let mut table = NETWORK_CREATIONS
+        .lock()
+        .expect("the network-store lock is held for one load");
+    *table = records;
+    while table.len() > NETWORKS_CAP {
+        table.remove(0);
+    }
+}
+
+/// The creation record for `network`, if one exists.
+fn network_creation(network: i32) -> Option<NetworkCreation> {
+    NETWORK_CREATIONS
+        .lock()
+        .expect("the network-store lock is held for one read")
+        .iter()
+        .find(|r| r.network == network)
+        .cloned()
+}
+
+/// Record a creation (first wins: an existing record is returned
+/// unchanged), FIFO-evicting the oldest past the cap. Returns
+/// whether a record was added.
+fn note_network_creation(record: NetworkCreation) -> bool {
+    let mut table = NETWORK_CREATIONS
+        .lock()
+        .expect("the network-store lock is held for one write");
+    if table.iter().any(|r| r.network == record.network) {
+        return false;
+    }
+    table.push(record);
+    while table.len() > NETWORKS_CAP {
+        table.remove(0);
+    }
+    true
+}
+
+/// How many creation records `owner` owns (the cap's count,
+/// `FluxNetworkData.java:120`).
+fn owned_creations(owner: u128) -> usize {
+    owned_network_count(
+        &NETWORK_CREATIONS
+            .lock()
+            .expect("the network-store lock is held for one read"),
+        owner,
+    )
+}
+
+/// The persisted security records' file (slice 31), the same world-data
+/// route as `networks.tsv`: `<save>/horizon-mod-data/fluxnetworks/
+/// security.tsv`, one `<id>\t<security>\t<password|->\t<members|->` line per
+/// network. Upstream keeps the same fields in the level SavedData
+/// (`ServerFluxNetwork.writeCustomTag`); the owner stays in the creation
+/// record, as upstream's member map keeps it as OWNER.
+const SECURITY_STORE_FILE: &str = "security.tsv";
+
+/// Security-record bound, the network store's FIFO shape: past the cap the
+/// oldest record is evicted and that network reads as public again (the
+/// default), exactly as a forgotten creation record reads as a new id.
+const SECURITY_CAP: usize = 4096;
+
+static NETWORK_SECURITIES: Mutex<Vec<(i32, NetworkSecurity)>> = Mutex::new(Vec::new());
+
+/// One network's access record, or the public default (a never-touched id).
+fn network_security(network: i32) -> NetworkSecurity {
+    NETWORK_SECURITIES
+        .lock()
+        .expect("the security-store lock is held for one read")
+        .iter()
+        .find(|(id, _)| *id == network)
+        .map_or_else(NetworkSecurity::default, |(_, record)| record.clone())
+}
+
+/// Replace one network's security record (creating the store entry,
+/// FIFO-evicting the oldest past the cap).
+fn store_network_security(network: i32, record: NetworkSecurity) {
+    let mut store = NETWORK_SECURITIES
+        .lock()
+        .expect("the security-store lock is held for one write");
+    if let Some((_, live)) = store.iter_mut().find(|(id, _)| *id == network) {
+        *live = record;
+        return;
+    }
+    if store.len() >= SECURITY_CAP {
+        store.remove(0);
+    }
+    store.push((network, record));
+}
+
+/// The whole security table as a network-ordered map, for the store file.
+fn security_snapshot() -> BTreeMap<i32, NetworkSecurity> {
+    NETWORK_SECURITIES
+        .lock()
+        .expect("the security-store lock is held for one snapshot")
+        .iter()
+        .cloned()
+        .collect()
+}
+
+/// Replace the security table with a loaded store's records, dropping the
+/// oldest beyond the cap exactly as live writes evict.
+fn replace_security_records(records: BTreeMap<i32, NetworkSecurity>) {
+    let mut table = NETWORK_SECURITIES
+        .lock()
+        .expect("the security-store lock is held for one replace");
+    table.clear();
+    table.extend(records);
+    while table.len() > SECURITY_CAP {
+        table.remove(0);
+    }
+}
+
+/// Load this world's persisted security records. A missing, unreadable or
+/// malformed file is an empty table (every network public), never a failed
+/// world open (the player store's rule).
+fn load_security_store(host: &dyn ServerHost) -> BTreeMap<i32, NetworkSecurity> {
+    let Ok(path) = ConfigPath::new(SECURITY_STORE_FILE) else {
+        return BTreeMap::new();
+    };
+    match host.world_data_files().read(&path) {
+        Ok(bytes) => parse_security_store(&String::from_utf8_lossy(&bytes)),
+        Err(_) => BTreeMap::new(),
+    }
+}
+
+/// Write the security table to this world's store file at once (the
+/// player-store rule: a refused write retries on the next flush).
+fn save_security_store(host: &dyn ServerHost) {
+    let Ok(path) = ConfigPath::new(SECURITY_STORE_FILE) else {
+        return;
+    };
+    let _ = host.world_data_files().write(
+        &path,
+        format_security_store(&security_snapshot()).as_bytes(),
+    );
 }
 
 /// Per-player wireless settings (`FluxPlayerData`'s stand-in): what network
@@ -1500,10 +1953,9 @@ fn item_is_blacklisted(
 
 /// A controller's last sampled wireless demand (`mDesired`), held between
 /// samples as upstream holds it, keyed by level and position.
-static CONTROLLER_DESIRED: Mutex<BoundedLimiter<(LevelRef, [i32; 3])>> =
-    Mutex::new(BoundedLimiter {
-        entries: Vec::new(),
-    });
+static CONTROLLER_DESIRED: Mutex<BoundedLimiter<(LevelRef, [i32; 3])>> = Mutex::new(BoundedMap {
+    entries: Vec::new(),
+});
 
 /// The controllers the last network pass saw, per level:
 /// `(level, pos, network, limit)`. The send leg in `player_tick_post`
@@ -1653,8 +2105,18 @@ fn declare_commands(commands: &mut Vec<Command>) {
         "fluxnetworks network <id:integer> <pos:block_pos>",
         2,
     ));
+    // Slice 31: the optional password of upstream's join request
+    // (`Messages.java:407-430`); the same usage with the target's password.
+    commands.push(Command::op(
+        "fluxnetworks network <id:integer> <pos:block_pos> <password:word>",
+        2,
+    ));
     commands.push(Command::op(
         "fluxnetworks priority <priority:integer> <pos:block_pos>",
+        2,
+    ));
+    commands.push(Command::op(
+        "fluxnetworks surge <enable:word> <pos:block_pos>",
         2,
     ));
     commands.push(Command::new(
@@ -1664,6 +2126,19 @@ fn declare_commands(commands: &mut Vec<Command>) {
     commands.push(Command::op(
         "fluxnetworks superadmin <target:word> <enable:word>",
         3,
+    ));
+    // Slice 31: the member and security edits upstream does in its GUI. Both
+    // are self-service registrations whose handler answers for the network's
+    // access level (canEdit for an edit, owner for an admin change), exactly
+    // as the wireless command enforces its own rule.
+    commands.push(Command::new(
+        "fluxnetworks member <network:integer> <target:word> <level:word>",
+    ));
+    commands.push(Command::new(
+        "fluxnetworks security <network:integer> <level:word> <password:word>",
+    ));
+    commands.push(Command::new(
+        "fluxnetworks security <network:integer> <level:word>",
     ));
 }
 
@@ -1687,6 +2162,7 @@ impl Hooks for Mod {
             lava: r.particle_key("minecraft:lava"),
         };
         let _ = CREATION_KEYS.set(keys);
+        let _ = WATER_KEY.set(r.fluid_key("minecraft:water"));
         // Slice 12: this mod's chunk-ticket controller (upstream's
         // `fluxnetworks:device`, `FluxChunkLoading.java:11`). The bare
         // name takes this mod's namespace; `validates` asks for
@@ -1711,41 +2187,64 @@ impl Hooks for Mod {
         );
         r.register_crafting_recipe_serializer(WIPE_KIND, WipeKind { keys: recipe_keys });
         for (block, _, _) in DEVICES {
-            let key = r.block_key(block);
-            let Some(buffer) = buffer_of(block) else {
-                continue;
-            };
-            r.block_energy(&key, buffer);
+            let _key = r.block_key(block);
+            // Slices 20-21: every device's energy buffer is dynamic
+            // (live `[energy]` seeds through `block_entity_capability`);
+            // no frozen `block_energy` declarations remain in the loop.
             let kind = r.block_entity_type(block).blocks(&[block]).build();
             // The type was declared on the line above; a refusal here is a programming error.
             r.block_entity_part(&kind, DevicePart)
                 .expect("a block entity type this mod declares takes its own part");
+            if block == PLUG {
+                r.block_entity_capability(&ENERGY, &kind, |host, side| {
+                    // Decline only where the declaration route would:
+                    // no live block entity at the side (ticking,
+                    // unloaded, or another level).
+                    host.block_entity(side.level, side.pos)?;
+                    Some(Box::new(DynamicPlugEnergy { side }) as Box<dyn EnergyHandler>)
+                });
+            } else {
+                r.block_entity_capability(&ENERGY, &kind, move |host, side| {
+                    host.block_entity(side.level, side.pos)?;
+                    Some(Box::new(DynamicDeviceEnergy { side, block }) as Box<dyn EnergyHandler>)
+                });
+            }
         }
         // Slice 5: the controller's block entity type — declared per block like the
         // devices', so its payload `id` is its block id. Slice 6: it also declares
         // its wireless demand buffer (`block_energy`, upstream keeps the same
         // buffer internal) and ticks, so it queues for the network pass as a
         // point consumer.
-        let controller_block = r.block_key(CONTROLLER);
-        if let Some(buffer) = buffer_of(CONTROLLER) {
-            r.block_energy(&controller_block, buffer);
-        }
+        let _controller_block = r.block_key(CONTROLLER);
+        // Slice 21: the controller's demand buffer is dynamic too
+        // (live seeded defaultLimit pair; the cycle reads the same
+        // BE `energy` int, so demand accounting is unchanged).
         let controller_kind = r
             .block_entity_type(CONTROLLER)
             .blocks(&[CONTROLLER])
             .build();
         r.block_entity_part(&controller_kind, ControllerPart)
             .expect("a block entity type this mod declares takes its own part");
+        r.block_entity_capability(&ENERGY, &controller_kind, |host, side| {
+            host.block_entity(side.level, side.pos)?;
+            Some(Box::new(DynamicDeviceEnergy {
+                side,
+                block: CONTROLLER,
+            }) as Box<dyn EnergyHandler>)
+        });
         // Slice 6: the three storage items answer `ITEM_ENERGY` over their
         // payload energy (the gate's deviation) — the chargeable stacks the
         // controller's send path fills, generic over any answering item.
         for block in [BASIC_STORAGE, HERCULEAN_STORAGE, GARGANTUAN_STORAGE] {
-            if let Some((capacity, max_insert, max_extract)) = storage_item_buffer(block) {
+            // Slice 19: only the transfer is captured here (register
+            // time, before the server config loads — upstream's
+            // singleton handlers likewise capture it at
+            // construction); the capacity is read live per call.
+            if let Some((_capacity, max_insert, max_extract)) = storage_item_buffer(block) {
                 r.item_capability(&ITEM_ENERGY, block, move |_, place| {
                     Some(Box::new(StorageEnergy::new(
                         place.clone(),
                         block,
-                        capacity,
                         max_insert,
                         max_extract,
                     )) as Box<dyn EnergyHandler>)
@@ -1860,6 +2359,10 @@ impl Hooks for Mod {
                     feedback(host, "Usage: /fluxnetworks info <x> <y> <z>");
                     return Flow::Cancel;
                 };
+                if !may_use_device(host, level, pos) {
+                    feedback(host, ACCESS_DENIED);
+                    return Flow::Cancel;
+                }
                 let line = readout(host, level, pos);
                 feedback(host, &line);
             }
@@ -1868,6 +2371,10 @@ impl Hooks for Mod {
                     feedback(host, "Usage: /fluxnetworks energy <amount> <x> <y> <z>");
                     return Flow::Cancel;
                 };
+                if !may_use_device(host, level, pos) {
+                    feedback(host, ACCESS_DENIED);
+                    return Flow::Cancel;
+                }
                 let Some(amount) = integer_argument(event.command.argument("amount")) else {
                     feedback(host, "The amount must be a whole number of FE.");
                     return Flow::Cancel;
@@ -1886,6 +2393,35 @@ impl Hooks for Mod {
                     feedback(host, "The network id must be a whole number.");
                     return Flow::Cancel;
                 };
+                // Slice 31: upstream checks the device (canPlayerAccess) and
+                // then the target network (canPlayerAccess with the password)
+                // before it connects (`Messages.java:395-430`).
+                if !may_use_device(host, level, pos) {
+                    feedback(host, ACCESS_DENIED);
+                    return Flow::Cancel;
+                }
+                let password = word_argument(event.command.argument("password")).unwrap_or("");
+                if id != INVALID_NETWORK {
+                    let owner = network_creation(id).and_then(|record| record.owner);
+                    let security = network_security(id);
+                    let verdict = match acting_security(host) {
+                        None => JoinAccess::Allowed,
+                        Some((uuid, super_admin)) => {
+                            join_access(owner, &security, uuid, password, super_admin)
+                        }
+                    };
+                    match verdict {
+                        JoinAccess::Allowed => {}
+                        JoinAccess::PasswordRequired => {
+                            feedback(host, &format!("Network {id} requires a password."));
+                            return Flow::Cancel;
+                        }
+                        JoinAccess::WrongPassword => {
+                            feedback(host, "The password is invalid");
+                            return Flow::Cancel;
+                        }
+                    }
+                }
                 // `[networks]` cap (slice 13): upstream counts owned
                 // networks at creation (`FluxNetworkData.java:112-124`);
                 // this port has no network records, so its join command
@@ -1899,6 +2435,14 @@ impl Hooks for Mod {
                     feedback(host, NO_DEVICE);
                     return Flow::Cancel;
                 }
+                // Slice 18: the cap counts networks this player
+                // CREATED (`FluxNetworkData.java:112-124` counts
+                // records owned by the creator), recorded at this
+                // port's creation moment — the first assignment of
+                // the id. Assigning to an id with a record is a join
+                // of an existing network and is never capped. A
+                // refused creation writes no record and moves no
+                // device (the early return below).
                 if id != INVALID_NETWORK
                     && let Some(player) = host.players().acting_player()
                 {
@@ -1907,12 +2451,11 @@ impl Hooks for Mod {
                         config.networks.enable_super_admin,
                         player_record(player.uuid()).super_admin,
                     );
-                    let joined = joined_networks(player.uuid());
-                    if !may_join_network(
+                    if !may_create_network(
                         config.networks.maximum_per_player,
                         super_admin,
-                        joined.contains(&id),
-                        joined.len(),
+                        network_creation(id).is_some(),
+                        owned_creations(player.uuid()),
                     ) {
                         feedback(
                             host,
@@ -1922,15 +2465,36 @@ impl Hooks for Mod {
                     }
                 }
                 if set_device_int(host, level, pos, "network_id", id) {
-                    if id != INVALID_NETWORK
-                        && let Some(player) = host.players().acting_player()
-                        && note_joined_network(player.uuid(), id)
-                    {
-                        // Persist at once (slice 14): the joined set
-                        // must survive a relaunch, as the wireless
-                        // setting does (slice 8).
-                        save_player_store(&*host);
+                    if id != INVALID_NETWORK {
+                        if let Some(player) = host.players().acting_player() {
+                            if note_joined_network(player.uuid(), id) {
+                                // Persist at once (slice 14): the joined set
+                                // must survive a relaunch, as the wireless
+                                // setting does (slice 8).
+                                save_player_store(&*host);
+                            }
+                            if note_network_creation(NetworkCreation {
+                                network: id,
+                                owner: Some(player.uuid()),
+                            }) {
+                                // Persist at once (slice 18): the creation
+                                // record is in the save before the reply.
+                                save_network_store(&*host);
+                            }
+                        } else if note_network_creation(NetworkCreation {
+                            network: id,
+                            owner: None,
+                        }) {
+                            // A console assignment also creates the record
+                            // (owned by nobody; upstream creation always
+                            // comes from a player packet).
+                            save_network_store(&*host);
+                        }
                     }
+                    // Membership is an input to the connection rule and its
+                    // write fires no neighbour change (slice 25): queue this
+                    // device and its neighbours for a recompute.
+                    queue_connection_dirty(level, pos);
                     feedback(host, &format!("Network id set to {id}."));
                 } else {
                     feedback(host, NO_DEVICE);
@@ -1941,12 +2505,42 @@ impl Hooks for Mod {
                     feedback(host, "Usage: /fluxnetworks priority <priority> <x> <y> <z>");
                     return Flow::Cancel;
                 };
+                if !may_use_device(host, level, pos) {
+                    feedback(host, ACCESS_DENIED);
+                    return Flow::Cancel;
+                }
                 let Some(priority) = integer_argument(event.command.argument("priority")) else {
                     feedback(host, "The priority must be a whole number.");
                     return Flow::Cancel;
                 };
                 if set_device_int(host, level, pos, "priority", clamp_priority(priority)) {
                     feedback(host, &format!("Priority set to {priority}."));
+                } else {
+                    feedback(host, NO_DEVICE);
+                }
+            }
+            Subcommand::Surge => {
+                // Upstream toggles surge mode in its configurator; this is the
+                // port's command surface for the same saved byte.
+                let Some(pos) = position_argument(event.command.argument("pos")) else {
+                    feedback(host, "Usage: /fluxnetworks surge <on|off> <x> <y> <z>");
+                    return Flow::Cancel;
+                };
+                if !may_use_device(host, level, pos) {
+                    feedback(host, ACCESS_DENIED);
+                    return Flow::Cancel;
+                }
+                let Some(enabled) =
+                    word_argument(event.command.argument("enable")).and_then(surge_toggle)
+                else {
+                    feedback(host, "Usage: /fluxnetworks surge <on|off> <x> <y> <z>");
+                    return Flow::Cancel;
+                };
+                if set_device_flag(host, level, pos, enabled) {
+                    feedback(
+                        host,
+                        &format!("Surge mode set to {}.", if enabled { "on" } else { "off" }),
+                    );
                 } else {
                     feedback(host, NO_DEVICE);
                 }
@@ -1963,15 +2557,52 @@ impl Hooks for Mod {
                     feedback(host, "Wireless settings are the player's own; use chat.");
                     return Flow::Cancel;
                 };
-                set_wireless(player.uuid(), WirelessSetting { network, mode });
-                // Persist at once (slice 8): the setting must survive a
-                // relaunch no command re-issues, as upstream's attachment
-                // survives with the player data.
-                save_wireless_store(&*host);
-                feedback(
-                    host,
-                    &format!("Wireless charging set to network {network} mode {mode}."),
+                // Slice 32: upstream validates the requested network in
+                // `onWirelessMode` (`Messages.java:642-675`): a valid network
+                // needs a usable access level and a member entry, an unknown id
+                // is allowed (the setting is cleared), and a rejected enabling
+                // request is refused whole while a disabling one still stores
+                // the mode and keeps the network.
+                let current = wireless_setting(player.uuid());
+                let config = server_config_snapshot();
+                let super_admin = is_player_super_admin(
+                    config.networks.enable_super_admin,
+                    player_record(player.uuid()).super_admin,
                 );
+                let creation = network_creation(network);
+                let rejected = wireless_rejected(
+                    creation.is_some(),
+                    creation.and_then(|record| record.owner),
+                    &network_security(network),
+                    player.uuid(),
+                    super_admin,
+                );
+                let (setting, change) =
+                    change_wireless(current, WirelessSetting { network, mode }, rejected);
+                match change {
+                    WirelessChange::Refused => feedback(host, ACCESS_DENIED),
+                    WirelessChange::Applied | WirelessChange::ModeOnly => {
+                        set_wireless(player.uuid(), setting);
+                        // Persist at once (slice 8): the setting must survive a
+                        // relaunch no command re-issues, as upstream's attachment
+                        // survives with the player data.
+                        save_wireless_store(&*host);
+                        if change == WirelessChange::Applied {
+                            feedback(
+                                host,
+                                &format!("Wireless charging set to network {network} mode {mode}."),
+                            );
+                        } else {
+                            feedback(
+                                host,
+                                &format!(
+                                    "Wireless charging mode set to {mode}; network {} kept.",
+                                    setting.network
+                                ),
+                            );
+                        }
+                    }
+                }
             }
             Subcommand::Superadmin => {
                 // Upstream's `/fluxnetworks superadmin` (slice 14):
@@ -2079,6 +2710,116 @@ impl Hooks for Mod {
                 // success arm (`FluxCommands.java:49-53`), so no line
                 // goes to the target, the source or anyone else. The
                 // port's already-settled lines are dropped.
+            }
+            Subcommand::Member => {
+                // Slice 31: upstream's member edits (the GUI's member tab,
+                // enforced by `ServerFluxNetwork.changeMembership`,
+                // `:255-330`): an edit needs canEdit, an ADMIN change needs
+                // owner access, and the owner's own entry is immutable.
+                let (Some(network), Some(target_word), Some(level_word)) = (
+                    integer_argument(event.command.argument("network")),
+                    word_argument(event.command.argument("target")),
+                    word_argument(event.command.argument("level")),
+                ) else {
+                    feedback(host, MEMBER_USAGE);
+                    return Flow::Cancel;
+                };
+                let action = match level_word {
+                    "remove" => MemberAction::Remove,
+                    word => match AccessLevel::from_word(word) {
+                        Some(level) => MemberAction::Set(level),
+                        None => {
+                            feedback(host, MEMBER_USAGE);
+                            return Flow::Cancel;
+                        }
+                    },
+                };
+                // The target must be online, as upstream's member packet
+                // requires (`ServerFluxNetwork.java:270-277`).
+                let Some(target_uuid) = host
+                    .players()
+                    .server_players()
+                    .into_iter()
+                    .find(|player| player.name(&*host).as_deref() == Some(target_word))
+                    .map(|player| player.uuid())
+                else {
+                    feedback(host, &format!("No player named {target_word} is online."));
+                    return Flow::Cancel;
+                };
+                let actor = acting_access(host, network).unwrap_or(AccessLevel::Owner);
+                let owner = network_creation(network).and_then(|record| record.owner);
+                let mut record = network_security(network);
+                let outcome = change_member(&mut record, owner, actor, target_uuid, action);
+                let line = match outcome {
+                    MemberChange::Changed => {
+                        let stored = record.member(target_uuid);
+                        store_network_security(network, record);
+                        save_security_store(&*host);
+                        match stored {
+                            Some(level) => format!(
+                                "{target_word} is now a member of network {network} with {} access.",
+                                level.word()
+                            ),
+                            None => {
+                                format!("{target_word} is no longer a member of network {network}.")
+                            }
+                        }
+                    }
+                    MemberChange::Unchanged => match record.member(target_uuid) {
+                        Some(level) => format!(
+                            "{target_word} already has {} access on network {network}.",
+                            level.word()
+                        ),
+                        None => format!("{target_word} is not a member of network {network}."),
+                    },
+                    MemberChange::NoAdmin => {
+                        "The operation requires admin access to perform".to_string()
+                    }
+                    MemberChange::NoOwner => {
+                        "The operation requires owner access to perform".to_string()
+                    }
+                    MemberChange::OwnerImmutable => {
+                        "The network owner cannot be changed.".to_string()
+                    }
+                };
+                feedback(host, &line);
+            }
+            Subcommand::Security => {
+                // Slice 31: upstream's network edit packet
+                // (`Messages.java:455-485`): canEdit, then the level and
+                // (when given) the password.
+                let (Some(network), Some(level_word)) = (
+                    integer_argument(event.command.argument("network")),
+                    word_argument(event.command.argument("level")),
+                ) else {
+                    feedback(host, SECURITY_USAGE);
+                    return Flow::Cancel;
+                };
+                let Some(level) = SecurityLevel::from_word(level_word) else {
+                    feedback(host, SECURITY_USAGE);
+                    return Flow::Cancel;
+                };
+                let password = word_argument(event.command.argument("password"));
+                let actor = acting_access(host, network).unwrap_or(AccessLevel::Owner);
+                if !actor.can_edit() {
+                    feedback(host, ACCESS_DENIED);
+                    return Flow::Cancel;
+                }
+                let mut record = network_security(network);
+                record.level = level;
+                if let Some(password) = password {
+                    if password.is_empty() {
+                        feedback(host, "The password cannot be empty.");
+                        return Flow::Cancel;
+                    }
+                    record.password = password.to_string();
+                }
+                store_network_security(network, record);
+                save_security_store(&*host);
+                feedback(
+                    host,
+                    &format!("Network {network} security set to {}.", level.name()),
+                );
             }
         }
         Flow::Cancel
@@ -2222,7 +2963,8 @@ impl Hooks for Mod {
         };
         let live_energy = server_config_snapshot().energy;
         let patch = if block == CONTROLLER {
-            let energy = read_int(&saved, "energy").clamp(0, DEFAULT_LIMIT);
+            let energy =
+                read_int(&saved, "energy").clamp(0, live_controller_capacity(&live_energy));
             carried_controller_with(
                 &controller_config_from_energy(&saved, &live_energy),
                 live_energy.default_limit,
@@ -2269,6 +3011,10 @@ impl Hooks for Mod {
         // Slice 14: the super-admin flags and joined sets load with
         // the wireless settings, replaced never merged.
         replace_player_records(load_player_store(&*host));
+        // Slice 18: the creation records load the same way.
+        replace_network_creations(load_network_store(&*host));
+        // Slice 31: the security records (members, level, password) too.
+        replace_security_records(load_security_store(&*host));
     }
 
     /// The server begins teardown (worlds still loaded): flush the
@@ -2277,6 +3023,8 @@ impl Hooks for Mod {
     fn server_stopping(&self, host: &mut dyn ServerHost, _event: &mut ServerStoppingEvent) {
         save_wireless_store(&*host);
         save_player_store(&*host);
+        save_network_store(&*host);
+        save_security_store(&*host);
     }
 
     /// A world opened or closed: the queued positions and the last cycle's requests are per world.
@@ -2288,9 +3036,21 @@ impl Hooks for Mod {
             .lock()
             .expect("the queue lock is held for one clear")
             .clear();
+        CONNECTION_DIRTY
+            .lock()
+            .expect("the dirty lock is held for one clear")
+            .clear();
+        CONNECTION_KNOWN
+            .lock()
+            .expect("the known lock is held for one clear")
+            .clear();
         LIMITER
             .lock()
             .expect("the limiter lock is held for one clear")
+            .clear();
+        NETWORK_STATS
+            .lock()
+            .expect("the statistics lock is held for one clear")
             .clear();
         CONTROLLER_DESIRED
             .lock()
@@ -2308,6 +3068,8 @@ impl Hooks for Mod {
             WorldPhase::WorldCloseFinal | WorldPhase::WorldCloseFailed => {
                 save_wireless_store(&*host);
                 save_player_store(&*host);
+                save_network_store(&*host);
+                save_security_store(&*host);
                 WIRELESS_SETTINGS
                     .lock()
                     .expect("the wireless lock is held for one clear")
@@ -2315,6 +3077,14 @@ impl Hooks for Mod {
                 PLAYER_STORE
                     .lock()
                     .expect("the player-store lock is held for one clear")
+                    .clear();
+                NETWORK_CREATIONS
+                    .lock()
+                    .expect("the network-store lock is held for one clear")
+                    .clear();
+                NETWORK_SECURITIES
+                    .lock()
+                    .expect("the security-store lock is held for one clear")
                     .clear();
             }
             WorldPhase::WorldOpenFailed => {
@@ -2325,6 +3095,14 @@ impl Hooks for Mod {
                 PLAYER_STORE
                     .lock()
                     .expect("the player-store lock is held for one clear")
+                    .clear();
+                NETWORK_CREATIONS
+                    .lock()
+                    .expect("the network-store lock is held for one clear")
+                    .clear();
+                NETWORK_SECURITIES
+                    .lock()
+                    .expect("the security-store lock is held for one clear")
                     .clear();
             }
             _ => {}
@@ -2357,7 +3135,41 @@ impl Hooks for Mod {
 struct DevicePart;
 
 #[mod_api::horizon_part]
-impl BlockPart for DevicePart {}
+impl BlockPart for DevicePart {
+    /// Upstream `FluxConnectorBlock.getStateForPlacement`: a plug or point
+    /// placed into water starts waterlogged (storages are not connectors
+    /// and keep vanilla's dry default). Answers only for its own blocks.
+    fn state_for_placement(
+        &self,
+        level: &dyn LevelHost,
+        event: &mut StateForPlacementEvent<'_>,
+    ) -> Option<Option<BlockState>> {
+        let block = level.state_block(event.state)?;
+        let kind = device_kind(block)?;
+        let in_water =
+            !event.fluid.is_empty() && WATER_KEY.get().is_some_and(|key| *key == event.fluid.fluid);
+        if !placement_waterlogged(kind, in_water) {
+            return None;
+        }
+        Some(Some(
+            level.block_state_id(&format!("{block}[waterlogged=true]"))?,
+        ))
+    }
+
+    /// Upstream `FluxConnectorBlock.neighborChanged` recomputes the side
+    /// transfers; this host can neither read capabilities nor write the
+    /// state, so the connector is queued dirty and the level pass (a
+    /// `ServerHost`) recomputes its six booleans there.
+    fn neighbor_changed(&self, _level: &mut dyn LevelTicksHost, event: &mut NeighborChangedEvent) {
+        CONNECTION_DIRTY
+            .lock()
+            .expect("the dirty lock is held for one insert")
+            .insert((
+                event.dimension.key().id().to_owned(),
+                [event.pos.x, event.pos.y, event.pos.z],
+            ));
+    }
+}
 
 #[mod_api::horizon_part]
 impl BlockEntityPart for DevicePart {
@@ -2452,6 +3264,41 @@ fn run_networks(host: &mut dyn ServerHost, level: LevelRef) {
     // loaded — and ticking — with no player in range.
     reconcile_chunk_tickets(host, level, &members);
 
+    // Slice 25: refresh connection booleans for dirty or first-seen
+    // connectors, then prune both sets to this level's live connectors.
+    {
+        let dimension = level.dimension_id().to_owned();
+        let mut refresh: Vec<([i32; 3], i32)> = Vec::new();
+        {
+            let mut dirty = CONNECTION_DIRTY
+                .lock()
+                .expect("the dirty lock is held for one drain");
+            let mut known = CONNECTION_KNOWN
+                .lock()
+                .expect("the known lock is held for one pass");
+            for (pos, device) in &members {
+                if !matches!(device.kind, DeviceKind::Plug | DeviceKind::Point) {
+                    continue;
+                }
+                let key = (dimension.clone(), *pos);
+                if dirty.remove(&key) || !known.contains(&key) {
+                    refresh.push((*pos, device.network));
+                }
+                known.insert(key);
+            }
+            let live: HashSet<[i32; 3]> = members
+                .iter()
+                .filter(|(_, device)| matches!(device.kind, DeviceKind::Plug | DeviceKind::Point))
+                .map(|(pos, _)| *pos)
+                .collect();
+            known.retain(|(dim, pos)| *dim != dimension || live.contains(pos));
+            dirty.retain(|(dim, pos)| *dim != dimension || live.contains(pos));
+        }
+        for (pos, network) in refresh {
+            refresh_connections(host, level, pos, network);
+        }
+    }
+
     // Refresh the controller registry the `player_tick_post` send leg reads.
     {
         let mut registry = CONTROLLER_REGISTRY
@@ -2490,7 +3337,14 @@ fn run_network(
         .filter(|(_, (_, device))| device.network == network)
         .map(|(index, _)| index)
         .collect();
+    let mut stats = stats_of(level, network);
     if indices.len() < 2 {
+        // No cycle runs for a lone member, but its statistics window still
+        // advances and its census stays current (upstream's network tick does
+        // not depend on how many devices the network has).
+        stats.census(census_rows(members, &indices));
+        stats.record_tick(0, 0);
+        set_stats(level, network, stats);
         return;
     }
     // Another network of this level may have run before this one and moved energy through a
@@ -2508,6 +3362,7 @@ fn run_network(
     // Slice 9: the loaded `[blacklist]` (upstream's `EnergyUtils` sets): a
     // blacklisted neighbour is no outside block for plug or point.
     let blacklist = blacklist_snapshot();
+    let mut pulled_total = 0_i32;
     for &index in &indices {
         if members[index].1.kind != DeviceKind::Plug {
             continue;
@@ -2538,6 +3393,7 @@ fn run_network(
                 amount,
             );
             pulled += moved;
+            pulled_total += moved;
             members[index].1.buffer = members[index].1.buffer.saturating_add(moved);
         }
     }
@@ -2605,6 +3461,7 @@ fn run_network(
     }
 
     // 4. Every point sends what it holds into the blocks beside it.
+    let mut pushed_total = 0_i32;
     for &index in &indices {
         if members[index].1.kind != DeviceKind::Point {
             continue;
@@ -2639,6 +3496,7 @@ fn run_network(
                 amount,
             );
             pushed += moved;
+            pushed_total += moved;
             members[index].1.buffer = members[index].1.buffer.saturating_sub(moved);
         }
     }
@@ -2661,6 +3519,21 @@ fn run_network(
         })
         .sum();
     set_limiter(level, network, wanted);
+
+    // 6. Slice 27: publish this tick's external moves and the fresh census.
+    stats.census(census_rows(members, &indices));
+    stats.record_tick(pulled_total, pushed_total);
+    set_stats(level, network, stats);
+}
+
+/// The census rows of one network's members: kind and buffer each.
+fn census_rows<'a>(
+    members: &'a [([i32; 3], Device)],
+    indices: &'a [usize],
+) -> impl Iterator<Item = (DeviceKind, i32)> + 'a {
+    indices
+        .iter()
+        .map(|&index| (members[index].1.kind, members[index].1.buffer))
 }
 
 /// Is this click the site of "creating flux"? Upstream's test: the clicked block is obsidian
@@ -2861,6 +3734,17 @@ fn move_to_item(
     .min(max) as i32
 }
 
+/// Folds a wireless send into its network's statistics window: upstream
+/// counts the controller's sends as the point change of its network tick.
+fn note_output(level: LevelRef, network: i32, amount: i32) {
+    if amount <= 0 {
+        return;
+    }
+    let mut stats = stats_of(level, network);
+    stats.record_output(amount);
+    set_stats(level, network, stats);
+}
+
 /// The send half of wireless charging for one player, in their own tick
 /// (their state swapped in): on a Send phase, every registered controller
 /// of the player's joined network in their level sends
@@ -2916,7 +3800,9 @@ fn wireless_send(host: &mut dyn ServerHost, player: mod_api::PlayerRef) {
             if item_is_blacklisted(&blacklist, host, &place) {
                 continue;
             }
-            budget -= move_to_item(host, level, pos, &place, budget);
+            let moved = move_to_item(host, level, pos, &place, budget);
+            budget -= moved;
+            note_output(level, network, moved);
         }
     }
 }
@@ -2924,6 +3810,76 @@ fn wireless_send(host: &mut dyn ServerHost, player: mod_api::PlayerRef) {
 fn offset(pos: [i32; 3], side: Direction) -> [i32; 3] {
     let delta = side.normal();
     [pos[0] + delta[0], pos[1] + delta[1], pos[2] + delta[2]]
+}
+
+/// `Direction.get3DDataValue` for `side`: its index in the connection
+/// mask and in [`SIDE_PROPERTIES`].
+fn side_index(side: Direction) -> usize {
+    match side.normal() {
+        [0, -1, 0] => 0,
+        [0, 1, 0] => 1,
+        [0, 0, -1] => 2,
+        [0, 0, 1] => 3,
+        [-1, 0, 0] => 4,
+        _ => 5,
+    }
+}
+
+/// Queue `pos` and its six neighbours for a connection recompute in the
+/// next level pass (a network assignment changes membership without any
+/// block change, so no `neighbor_changed` fires for it).
+fn queue_connection_dirty(level: LevelRef, pos: [i32; 3]) {
+    let dimension = level.dimension_id().to_owned();
+    let mut dirty = CONNECTION_DIRTY
+        .lock()
+        .expect("the dirty lock is held for one queue");
+    dirty.insert((dimension.clone(), pos));
+    for side in Direction::ALL {
+        dirty.insert((dimension.clone(), offset(pos, side)));
+    }
+}
+
+/// Recompute one connector's six connection booleans from its neighbours
+/// and write the state back only when the mask moved (upstream's
+/// `sendBlockUpdateIfNeeded`). The write preserves every other property
+/// (waterlogged included) by building on the live state.
+fn refresh_connections(host: &mut dyn ServerHost, level: LevelRef, pos: [i32; 3], network: i32) {
+    let blacklist = blacklist_snapshot();
+    let mut sides = [false; 6];
+    for side in Direction::ALL {
+        let neighbour = offset(pos, side);
+        sides[side_index(side)] = side_connected(
+            energy_of(host, level, neighbour, side.opposite()).is_some(),
+            block_is_blacklisted(&blacklist, &*host, level, neighbour),
+            is_same_network(host, level, neighbour, network),
+        );
+    }
+    let Some(state) = level.block_state(host, pos) else {
+        return;
+    };
+    // `ServerHost` carries no state-property accessors (those live on
+    // `LevelHost`), so read and rewrite through the canonical state
+    // string: every property is named there, waterlogged included.
+    let Some(text) = host.block_state_string(state) else {
+        return;
+    };
+    let mut current = [false; 6];
+    for (index, name) in SIDE_PROPERTIES.iter().enumerate() {
+        current[index] = text.contains(&format!("{name}=true"));
+    }
+    if connection_mask(current) == connection_mask(sides) {
+        return;
+    }
+    let mut next_text = text;
+    for (index, name) in SIDE_PROPERTIES.iter().enumerate() {
+        let value = if sides[index] { "true" } else { "false" };
+        let other = if sides[index] { "false" } else { "true" };
+        next_text = next_text.replace(&format!("{name}={other}"), &format!("{name}={value}"));
+    }
+    let Some(next) = host.block_state_id(&next_text) else {
+        return;
+    };
+    let _ = level.set_block(host, pos, next, BlockUpdateFlags::CLIENTS);
 }
 
 /// Is the block at `pos` a device of this same network? Those are never an outside energy block
@@ -2963,7 +3919,7 @@ fn controller_at(host: &dyn ServerHost, level: LevelRef, pos: [i32; 3]) -> Optio
     let data = entity.data(host)?;
     let config = controller_config_from(&data);
     let mut device = Device::new(DeviceKind::Controller, config.network);
-    device.capacity = DEFAULT_LIMIT;
+    device.capacity = live_controller_capacity(&server_config_snapshot().energy);
     device.priority = config.priority;
     device.surge = config.surge;
     device.limit = config.limit;
@@ -2979,6 +3935,72 @@ fn controller_at(host: &dyn ServerHost, level: LevelRef, pos: [i32; 3]) -> Optio
 /// The cycle member at `pos`: a device, or the controller.
 fn member_at(host: &dyn ServerHost, level: LevelRef, pos: [i32; 3]) -> Option<Device> {
     device_at(host, level, pos).or_else(|| controller_at(host, level, pos))
+}
+
+/// The refusal the security model answers a player without access (upstream's
+/// `Access denied: No permission`, `FluxTranslate.ACCESS_DENIED`).
+const ACCESS_DENIED: &str = "Access denied: No permission";
+
+/// The member command's shape, printed for a missing or unknown argument.
+const MEMBER_USAGE: &str =
+    "Usage: /fluxnetworks member <network> <player> <user|admin|blocked|remove>";
+
+/// The security command's shape, printed for a missing or unknown argument.
+const SECURITY_USAGE: &str =
+    "Usage: /fluxnetworks security <network> <public|encrypted|private> [password]";
+
+/// The acting player's UUID and super-admin answer (the persisted flag under
+/// the config switch), or `None` from the console, which has every permission
+/// (the level-4 source the device commands already require op level 2 for).
+fn acting_security(host: &dyn ServerHost) -> Option<(u128, bool)> {
+    let player = host.players().acting_player()?;
+    let config = server_config_snapshot();
+    let super_admin = is_player_super_admin(
+        config.networks.enable_super_admin,
+        player_record(player.uuid()).super_admin,
+    );
+    Some((player.uuid(), super_admin))
+}
+
+/// The acting player's access to `network` (`None`: the console, never
+/// refused), from the creation record's owner and the security record.
+fn acting_access(host: &dyn ServerHost, network: i32) -> Option<AccessLevel> {
+    let (uuid, super_admin) = acting_security(host)?;
+    let owner = network_creation(network).and_then(|record| record.owner);
+    Some(access_of(
+        owner,
+        &network_security(network),
+        uuid,
+        super_admin,
+    ))
+}
+
+/// The network a device (or the controller) at `pos` is joined to, or `None`
+/// when no device is there.
+fn device_network(host: &dyn ServerHost, level: LevelRef, pos: [i32; 3]) -> Option<i32> {
+    let block = block_at(host, level, pos)?;
+    if device_kind(&block).is_none() && block != CONTROLLER {
+        return None;
+    }
+    let data = host
+        .block_entity(level, pos)?
+        .data(host)
+        .unwrap_or_default();
+    Some(read_int(&data, "network_id"))
+}
+
+/// Whether the acting player may use the device at `pos`: an unlinked device
+/// is unprotected (upstream leaves abandoned devices open,
+/// `TileFluxDevice.canPlayerAccess`), a joined one answers its network's
+/// access, and the console is never refused.
+fn may_use_device(host: &dyn ServerHost, level: LevelRef, pos: [i32; 3]) -> bool {
+    let Some(network) = device_network(host, level, pos) else {
+        return true;
+    };
+    if network == INVALID_NETWORK {
+        return true;
+    }
+    acting_access(host, network).is_none_or(AccessLevel::can_use)
 }
 
 /// The block at `pos` in `level`, as its id.
@@ -3017,12 +4039,15 @@ fn readout(host: &mut dyn ServerHost, level: LevelRef, pos: [i32; 3]) -> String 
     match device_from(&block, &data) {
         Some(device) => status_line(&device, pos, time),
         None if block == CONTROLLER => {
-            let buffer = read_int(&data, "energy").clamp(0, DEFAULT_LIMIT);
+            let capacity = live_controller_capacity(&server_config_snapshot().energy);
+            let buffer = read_int(&data, "energy").clamp(0, capacity.max(0));
             let wants = CONTROLLER_DESIRED
                 .lock()
                 .expect("the desired lock is held for one read")
                 .get(&(level, pos));
-            controller_status_line(&controller_config_from(&data), buffer, wants, pos, time)
+            let config = controller_config_from(&data);
+            let stats = stats_of(level, config.network);
+            controller_status_line(&config, capacity, buffer, wants, &stats, pos, time)
         }
         None => NO_DEVICE.to_owned(),
     }
@@ -3081,6 +4106,33 @@ fn set_int(
     let mut patch = Compound::new();
     patch.insert(key.into(), Tag::Int(value));
     entity.merge_data(host, patch).is_ok()
+}
+
+/// The saved-data patch `/fluxnetworks surge` merges: upstream's `surge_mode`
+/// byte (`TransferHandler.java:227-255`), the key [`read_flag`] reads.
+fn surge_patch(enabled: bool) -> Compound {
+    let mut patch = Compound::new();
+    patch.insert("surge_mode".into(), Tag::Byte(i8::from(enabled)));
+    patch
+}
+
+/// Writes the surge switch of the device (or controller) at `pos`.
+fn set_device_flag(
+    host: &mut dyn ServerHost,
+    level: LevelRef,
+    pos: [i32; 3],
+    enabled: bool,
+) -> bool {
+    let Some(block) = block_at(host, level, pos) else {
+        return false;
+    };
+    if device_kind(&block).is_none() && block != CONTROLLER {
+        return false;
+    }
+    let Some(entity) = host.block_entity(level, pos) else {
+        return false;
+    };
+    entity.merge_data(host, surge_patch(enabled)).is_ok()
 }
 
 fn position_argument(value: Option<&CommandArgumentValue>) -> Option<[i32; 3]> {
@@ -3211,6 +4263,47 @@ mod tests {
         replace_wireless_settings(saved);
     }
 
+    /// Slice 31: the security table replace/snapshot round-trips through the
+    /// store text, a network with no record reads the public default, and the
+    /// cap bounds the loaded table (the wireless table's shape).
+    #[test]
+    fn security_records_round_trip_through_replace_and_snapshot() {
+        use std::collections::BTreeMap;
+        let saved = security_snapshot();
+        let mut want = BTreeMap::new();
+        want.insert(
+            7001,
+            NetworkSecurity {
+                level: SecurityLevel::Encrypted,
+                password: "hunter2".to_string(),
+                members: vec![(0x4e8e_u128, AccessLevel::User)],
+            },
+        );
+        want.insert(7002, NetworkSecurity::default());
+        replace_security_records(want.clone());
+        assert_eq!(network_security(7001), want[&7001]);
+        assert_eq!(
+            network_security(7003),
+            NetworkSecurity::default(),
+            "a never-touched network is public"
+        );
+        assert_eq!(
+            parse_security_store(&format_security_store(&security_snapshot())),
+            want,
+            "snapshot -> store text -> parse is the map replace loaded"
+        );
+        let big: BTreeMap<i32, NetworkSecurity> = (0..SECURITY_CAP as i32 + 1)
+            .map(|id| (id, NetworkSecurity::default()))
+            .collect();
+        replace_security_records(big);
+        assert_eq!(
+            security_snapshot().len(),
+            SECURITY_CAP,
+            "the cap still bounds the loaded table"
+        );
+        replace_security_records(saved);
+    }
+
     /// Slice 9/10: the table `config_loading`/`config_reloading` applies
     /// is the table the neighbour scans and the press gate read —
     /// replace/snapshot through the runtime config text, restored
@@ -3273,12 +4366,14 @@ mod tests {
     /// The review finding (2026-11-18): every usage acts on a device at player-chosen
     /// coordinates, so a level-0 registration let any player create or erase FE and
     /// reassign another player's network. Operator-only is the fix; this test fails on
-    /// a `Command::new` registration (level 0).
+    /// a `Command::new` registration (level 0). Slice 31 keeps that split: the member
+    /// and security edits are upstream's GUI surface, registered self-service and
+    /// enforced by the handler's access check instead.
     #[test]
     fn the_device_commands_are_operator_only() {
         let mut commands = Vec::new();
         declare_commands(&mut commands);
-        assert_eq!(commands.len(), 7, "every usage is declared");
+        assert_eq!(commands.len(), 12, "every usage is declared");
         for command in &commands {
             assert!(
                 command.usage.starts_with("fluxnetworks "),
@@ -3294,10 +4389,13 @@ mod tests {
                 );
             } else if command.usage.contains("wireless")
                 || command.usage.contains("superadmin <enable")
+                || command.usage.contains("member")
+                || command.usage.contains("security")
             {
                 assert_eq!(
                     command.level, 0,
-                    "{} sets only the caller's own setting",
+                    "{} sets only the caller's own setting or is gated by the \
+                     handler's access check",
                     command.usage
                 );
             } else {
@@ -3416,6 +4514,27 @@ mod tests {
     }
 
     #[test]
+    fn the_surge_patch_round_trips_into_the_device_priority() {
+        let patch = surge_patch(true);
+        assert_eq!(patch.get(&"surge_mode".into()), Some(&Tag::Byte(1)));
+        let mut nbt = Compound::new();
+        for (key, tag) in patch {
+            nbt.insert(key, tag);
+        }
+        let point = device_from(POINT, &nbt).expect("a point is a device");
+        assert!(point.surge);
+        assert_eq!(
+            point.effective_priority(),
+            PRI_GAIN_MAX,
+            "the surged device answers the gain priority"
+        );
+        assert_eq!(
+            surge_patch(false).get(&"surge_mode".into()),
+            Some(&Tag::Byte(0))
+        );
+    }
+
+    #[test]
     fn a_fresh_device_has_no_network_and_its_tier_defaults() {
         let empty = Compound::new();
         let plug = device_from(POINT, &empty).expect("a point is a device");
@@ -3487,7 +4606,10 @@ mod tests {
         assert_eq!(subcommand(&our("energy")), Some(Subcommand::Energy));
         assert_eq!(subcommand(&our("network")), Some(Subcommand::Network));
         assert_eq!(subcommand(&our("priority")), Some(Subcommand::Priority));
+        assert_eq!(subcommand(&our("surge")), Some(Subcommand::Surge));
         assert_eq!(subcommand(&our("wireless")), Some(Subcommand::Wireless));
+        assert_eq!(subcommand(&our("member")), Some(Subcommand::Member));
+        assert_eq!(subcommand(&our("security")), Some(Subcommand::Security));
         assert_eq!(
             subcommand(&our("nothing")),
             None,
@@ -3678,16 +4800,32 @@ mod tests {
         assert!(config.surge);
         assert_eq!(config.limit, 800_000);
         assert_eq!(
-            controller_status_line(&config, 999, 120_000, [24, 100, 18], 99),
-            "Flux Controller at 24,100,18: 999/800000 FE (network 4242, limit 800000 FE/t, priority 100000, wants 120000, t=99)",
+            controller_status_line(
+                &config,
+                800_000,
+                999,
+                120_000,
+                &NetworkStatistics::default(),
+                [24, 100, 18],
+                99
+            ),
+            "Flux Controller at 24,100,18: 999/800000 FE (network 4242, limit 800000 FE/t, priority 100000, wants 120000, stats in=0 out=0 plugs=0 points=0 controllers=0 storages=0 buffer=0 stored=0, t=99)",
             "surge mode answers the gain priority, as a device's readout does"
         );
 
         let fresh = controller_config_from(&Compound::new());
         assert_eq!(fresh, ControllerConfig::new(INVALID_NETWORK));
         assert_eq!(
-            controller_status_line(&fresh, 0, 0, [24, 100, 18], 7),
-            "Flux Controller at 24,100,18: 0/800000 FE (network none, limit 800000 FE/t, priority 0, wants 0, t=7)"
+            controller_status_line(
+                &fresh,
+                800_000,
+                0,
+                0,
+                &NetworkStatistics::default(),
+                [24, 100, 18],
+                7
+            ),
+            "Flux Controller at 24,100,18: 0/800000 FE (network none, limit 800000 FE/t, priority 0, wants 0, stats in=0 out=0 plugs=0 points=0 controllers=0 storages=0 buffer=0 stored=0, t=7)"
         );
         assert_eq!(
             device_from(CONTROLLER, &nbt),
@@ -3699,6 +4837,91 @@ mod tests {
         assert_eq!(buffer.capacity, DEFAULT_LIMIT);
         assert_eq!(buffer.max_insert, DEFAULT_LIMIT);
         assert_eq!(buffer.max_extract, DEFAULT_LIMIT);
+    }
+
+    /// Top-up slice: the controller readout capacity is the live handler's
+    /// capacity (`live_device_sizes` for the controller: the seeded
+    /// `defaultLimit` pair), below and above the tier default alike — the
+    /// frozen 800000 column would print `400000/800000` under a 400000 seed.
+    #[test]
+    fn a_seeded_controller_reads_its_live_capacity() {
+        let below = EnergyConfig {
+            default_limit: 400_000,
+            ..EnergyConfig::default()
+        };
+        assert_eq!(live_controller_capacity(&below), 400_000);
+        let config = controller_config_from_energy(&Compound::new(), &below);
+        assert_eq!(
+            controller_status_line(
+                &config,
+                live_controller_capacity(&below),
+                0,
+                0,
+                &NetworkStatistics::default(),
+                [24, 100, 18],
+                7
+            ),
+            "Flux Controller at 24,100,18: 0/400000 FE (network none, limit 400000 FE/t, priority 0, wants 0, stats in=0 out=0 plugs=0 points=0 controllers=0 storages=0 buffer=0 stored=0, t=7)"
+        );
+        let above = EnergyConfig {
+            default_limit: 1_200_000,
+            ..EnergyConfig::default()
+        };
+        assert_eq!(live_controller_capacity(&above), 1_200_000);
+        let config = controller_config_from_energy(&Compound::new(), &above);
+        assert_eq!(
+            controller_status_line(
+                &config,
+                live_controller_capacity(&above),
+                1_200_000,
+                0,
+                &NetworkStatistics::default(),
+                [24, 100, 18],
+                7
+            ),
+            "Flux Controller at 24,100,18: 1200000/1200000 FE (network none, limit 1200000 FE/t, priority 0, wants 0, stats in=0 out=0 plugs=0 points=0 controllers=0 storages=0 buffer=0 stored=0, t=7)"
+        );
+        assert_eq!(
+            live_controller_capacity(&EnergyConfig::default()),
+            DEFAULT_LIMIT,
+            "unseeded, the controller capacity is the upstream default"
+        );
+    }
+
+    /// Slice 27: the controller's readout carries the network statistics
+    /// columns in one stable shape the e2e parses (`in=`/`out=` FE/t, the
+    /// member counts, the summed buffer and stored energy), and `t=` stays the
+    /// last field so the existing parsers keep working.
+    #[test]
+    fn the_controller_line_carries_the_network_statistics() {
+        let mut stats = NetworkStatistics::default();
+        for _ in 0..crate::runtime::STATS_WINDOW {
+            stats.record_tick(120_000, 60_000);
+        }
+        stats.census(
+            [
+                (DeviceKind::Plug, 10),
+                (DeviceKind::Point, 20),
+                (DeviceKind::Storage, 40),
+            ]
+            .into_iter(),
+        );
+        let line = controller_status_line(
+            &ControllerConfig::new(10),
+            800_000,
+            100,
+            0,
+            &stats,
+            [1, 100, 0],
+            412,
+        );
+        assert!(
+            line.contains(
+                "stats in=120000 out=60000 plugs=1 points=1 controllers=0 storages=1 buffer=30 stored=40"
+            ),
+            "{line}"
+        );
+        assert!(line.ends_with("t=412)"), "{line}");
     }
 
     /// Slice 5: a broken joined controller's drop patch carries its configuration as

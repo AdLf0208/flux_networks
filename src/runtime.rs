@@ -281,6 +281,17 @@ pub fn clamp_priority(priority: i32) -> i32 {
     priority.clamp(PRI_USER_MIN, PRI_USER_MAX)
 }
 
+/// The words `/fluxnetworks surge` accepts for its switch: upstream toggles
+/// surge mode in its configurator GUI (`TransferHandler.setSurgeMode`), and
+/// this command is the port's surface for it. Anything else is a usage error.
+pub fn surge_toggle(word: &str) -> Option<bool> {
+    match word {
+        "on" => Some(true),
+        "off" => Some(false),
+        _ => None,
+    }
+}
+
 // ---- "creating flux": redstone compressed between bedrock (or a flux block) and obsidian ------
 
 /// `FluxConfig.enableFluxRecipe`'s default (`true`, `FluxConfig.java:213`): a
@@ -747,8 +758,11 @@ impl Default for WirelessSetting {
 impl WirelessSetting {
     /// Whether this setting lets a controller on `controller_network`
     /// charge the player's `slot` stack: same joined network, wireless
-    /// enabled, and the slot class on. Upstream also requires network
-    /// membership, which this port does not model (slice 1 deviation 4).
+    /// enabled, and the slot class on. The membership upstream checks when
+    /// the setting is *stored* (slice 32, [`wireless_rejected`]) is not
+    /// re-checked here: the charging loop compares network ids only, as
+    /// upstream's `FluxControllerHandler` does
+    /// (`FluxControllerHandler.java:119`).
     pub fn charges(&self, controller_network: i32, slot: WirelessSlot) -> bool {
         controller_network != INVALID_NETWORK
             && self.network == controller_network
@@ -963,6 +977,23 @@ pub fn charge_room(held: i32, capacity: i32, offer: i32) -> i32 {
     offer.max(0).min(capacity.saturating_sub(held).max(0))
 }
 
+/// How much one insert into a live-seeded block buffer moves
+/// (slice 20): the room under the LIVE capacity, capped by the
+/// per-call limit and the offer — the declaration handler's
+/// `insert_amount` shape with seeded values in place of frozen ones.
+#[must_use]
+pub fn live_buffer_insert(held: i32, capacity: i32, limit: i32, offered: i32) -> i32 {
+    charge_room(held, capacity, offered.min(limit.max(0)))
+}
+
+/// How much one extract from a live-seeded block buffer moves
+/// (slice 20): held, the per-call limit and the ask, whichever is
+/// least (the declaration handler's `extract_amount` shape).
+#[must_use]
+pub fn live_buffer_extract(held: i32, limit: i32, asked: i32) -> i32 {
+    held.min(asked).min(limit.max(0)).max(0)
+}
+
 /// A controller's sampled demand (`chargeAllItems(limit, true)` clamped by
 /// the limit): the eligible stacks' rooms summed, capped at `limit`.
 /// Negative rooms count as nothing.
@@ -1010,6 +1041,37 @@ pub fn storage_item_buffer(block: &str) -> Option<(i32, i32, i32)> {
             GARGANTUAN_TRANSFER,
             GARGANTUAN_TRANSFER,
         )),
+        _ => None,
+    }
+}
+
+/// A storage item's capacity under a live `[energy]` config
+/// (slice 19): upstream reads `FluxConfig`'s capacity statics on
+/// every call (`FluxStorageHandler.java:105-131`), so a mid-run seed
+/// applies to held stacks at once. The per-call transfer stays the
+/// register-captured tier value (upstream's singleton item handler
+/// captures it at construction, `:101`), so only the capacity is
+/// live. `None` off-tier, as `storage_item_buffer`.
+#[must_use]
+pub fn storage_item_capacity(config: &EnergyConfig, block: &str) -> Option<i32> {
+    storage_item_buffer(block)?;
+    Some(config.tier_sizes(block).0)
+}
+
+/// The live `(capacity, transfer seed)` a dynamic block-energy
+/// handler reads for `block` under `config` (slice 21): storages
+/// take their seeded tier pair, plug/point/controller take the
+/// seeded `defaultLimit` for both (the `device_from_energy`
+/// derivation), anything else has no dynamic buffer.
+#[must_use]
+pub fn live_device_sizes(config: &EnergyConfig, block: &str) -> Option<(i32, i32)> {
+    match block {
+        "fluxnetworks:basic_flux_storage"
+        | "fluxnetworks:herculean_flux_storage"
+        | "fluxnetworks:gargantuan_flux_storage" => Some(config.tier_sizes(block)),
+        "fluxnetworks:flux_plug" | "fluxnetworks:flux_point" | "fluxnetworks:flux_controller" => {
+            Some((config.default_limit, config.default_limit))
+        }
         _ => None,
     }
 }
@@ -1250,36 +1312,601 @@ pub const fn superadmin_reply(changed: bool, enable: bool) -> SuperadminReply {
     }
 }
 
-/// Whether a player at `joined_count` distinct joined networks may
-/// join another: upstream's creation cap
-/// (`FluxNetworkData.java:112-124`) — `-1` unlimited, super admins
-/// bypass, `0` refuses every new network, otherwise the count of
-/// networks the player already has must stay below the cap. A
-/// network already in the player's set joins again freely (the count
-/// does not grow).
+/// Whether assigning a network id creates a new network record for
+/// a player: upstream's creation cap (`FluxNetworkData.java:112-124`)
+/// counts the networks the creator OWNS — `-1` unlimited, super
+/// admins bypass, `0` refuses every creation, otherwise the owned
+/// count must stay below the cap. An id that already has a creation
+/// record is a join of an existing network, not a creation, and is
+/// allowed at any owned count (the port's creation moment is the
+/// first assignment of the id, slice 18).
 #[must_use]
-pub const fn may_join_network(
+pub const fn may_create_network(
     maximum_per_player: i32,
     super_admin: bool,
-    already_joined: bool,
-    joined_count: usize,
+    record_exists: bool,
+    owned_count: usize,
 ) -> bool {
-    if maximum_per_player == -1 || super_admin || already_joined {
+    if record_exists || maximum_per_player == -1 || super_admin {
         return true;
     }
     if maximum_per_player <= 0 {
         return false;
     }
-    joined_count < maximum_per_player as usize
+    owned_count < maximum_per_player as usize
 }
 
-/// The join refusal the harness command sends when the cap refuses a
-/// new network: upstream answers the creation packet with
+/// One persisted network creation record (slice 18): the network
+/// id and the UUID of the player whose first assignment of the id
+/// created it (`None` for a console creation, which owns nothing
+/// upstream — creation there always comes from a player). Upstream
+/// persists the whole record (name, colour, security, owner,
+/// members) in the level SavedData (`FluxNetworkData.java:31,73`);
+/// the port's GUI-packet creation surface does not exist, so only
+/// the id/owner pair the cap counts is carried (notes slice 18).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NetworkCreation {
+    /// The created network's id.
+    pub network: i32,
+    /// The creating player's UUID, or `None` for a console creation.
+    pub owner: Option<u128>,
+}
+
+/// The persisted network store's header line (slice 18): the file's
+/// first line, marking the format version.
+pub const NETWORKS_STORE_HEADER: &str = "# fluxnetworks networks v1";
+
+/// Format the persisted creation records: the header, then one
+/// `<network id>\t<owner uuid hex|->` line per record, in record
+/// order (the player store's shape, slice 14).
+#[must_use]
+pub fn format_network_store(records: &[NetworkCreation]) -> String {
+    let mut out = String::from(NETWORKS_STORE_HEADER);
+    out.push('\n');
+    for record in records {
+        match record.owner {
+            Some(uuid) => out.push_str(&format!("{}\t{uuid:032x}\n", record.network)),
+            None => out.push_str(&format!("{}\t-\n", record.network)),
+        }
+    }
+    out
+}
+
+/// Parse the persisted creation records. Malformed lines (wrong
+/// field count, bad id, bad owner) are skipped, and a repeated id
+/// keeps its first record: a creation record never changes owner.
+/// A missing or empty file parses to no records.
+#[must_use]
+pub fn parse_network_store(text: &str) -> Vec<NetworkCreation> {
+    let mut records: Vec<NetworkCreation> = Vec::new();
+    for raw in text.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let mut fields = line.split('\t');
+        let (Some(id), Some(owner), None) = (fields.next(), fields.next(), fields.next()) else {
+            continue;
+        };
+        let Ok(network) = id.trim().parse::<i32>() else {
+            continue;
+        };
+        let owner_field = owner.trim();
+        let owner = if owner_field == "-" {
+            None
+        } else if owner_field.len() == 32 && owner_field.bytes().all(|b| b.is_ascii_hexdigit()) {
+            match u128::from_str_radix(owner_field, 16) {
+                Ok(uuid) => Some(uuid),
+                Err(_) => continue,
+            }
+        } else {
+            continue;
+        };
+        if records.iter().any(|r| r.network == network) {
+            continue;
+        }
+        records.push(NetworkCreation { network, owner });
+    }
+    records
+}
+
+/// How many creation records `owner` owns (the count upstream's
+/// creation cap compares against `maximumPerPlayer`,
+/// `FluxNetworkData.java:120`).
+#[must_use]
+pub fn owned_network_count(records: &[NetworkCreation], owner: u128) -> usize {
+    records.iter().filter(|r| r.owner == Some(owner)).count()
+}
+
+/// The creation refusal the harness command sends when the cap
+/// refuses a new network: upstream answers the creation packet with
 /// `RESPONSE_NO_SPACE` (`Messages.java:350`); the port's command
 /// surface names the network and the cap instead.
 #[must_use]
 pub fn network_refusal_line(network: i32, maximum_per_player: i32) -> String {
     format!("Network {network} refused: maximumPerPlayer {maximum_per_player} reached.")
+}
+
+/// Upstream's per-player access level on a network (`AccessLevel.java`):
+/// OWNER, ADMIN, USER, BLOCKED. Upstream's fifth value, SUPER_ADMIN, is the
+/// transient answer for a super admin, not a stored member level, so the port
+/// models it as the bypass in [`access_of`] answering [`AccessLevel::Owner`]
+/// (the same `canUse`/`canEdit`/`canDelete` set, `:45-55`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AccessLevel {
+    Owner,
+    Admin,
+    User,
+    Blocked,
+}
+
+impl AccessLevel {
+    /// The stored key (upstream's ordinals: OWNER 0, ADMIN 1, USER 2, BLOCKED 3).
+    #[must_use]
+    pub const fn key(self) -> u8 {
+        match self {
+            Self::Owner => 0,
+            Self::Admin => 1,
+            Self::User => 2,
+            Self::Blocked => 3,
+        }
+    }
+
+    /// A stored key back to its level; an unknown key is `None`.
+    #[must_use]
+    pub const fn from_key(key: u8) -> Option<Self> {
+        match key {
+            0 => Some(Self::Owner),
+            1 => Some(Self::Admin),
+            2 => Some(Self::User),
+            3 => Some(Self::Blocked),
+            _ => None,
+        }
+    }
+
+    /// The command word for a membership change.
+    #[must_use]
+    pub const fn word(self) -> &'static str {
+        match self {
+            Self::Owner => "owner",
+            Self::Admin => "admin",
+            Self::User => "user",
+            Self::Blocked => "blocked",
+        }
+    }
+
+    /// A command word back to its level; an unknown word is `None`.
+    #[must_use]
+    pub fn from_word(word: &str) -> Option<Self> {
+        match word {
+            "owner" => Some(Self::Owner),
+            "admin" => Some(Self::Admin),
+            "user" => Some(Self::User),
+            "blocked" => Some(Self::Blocked),
+            _ => None,
+        }
+    }
+
+    /// `AccessLevel.canUse` (`:45-47`): anything but a blocked player.
+    #[must_use]
+    pub const fn can_use(self) -> bool {
+        !matches!(self, Self::Blocked)
+    }
+
+    /// `AccessLevel.canEdit` (`:49-51`): can use and is not a plain user.
+    #[must_use]
+    pub const fn can_edit(self) -> bool {
+        self.can_use() && !matches!(self, Self::User)
+    }
+
+    /// `AccessLevel.canDelete` (`:53-55`): only the owner (a super admin
+    /// answers OWNER here).
+    #[must_use]
+    pub const fn can_delete(self) -> bool {
+        matches!(self, Self::Owner)
+    }
+}
+
+/// Upstream's network security level (`SecurityLevel.java`): PUBLIC admits
+/// every player as a user, ENCRYPTED also admits a player who gives the
+/// network's password, PRIVATE admits only the owner and members.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum SecurityLevel {
+    #[default]
+    Public,
+    Encrypted,
+    Private,
+}
+
+impl SecurityLevel {
+    /// The stored key (upstream's ordinals, `SecurityLevel.java:17-25`).
+    #[must_use]
+    pub const fn key(self) -> u8 {
+        match self {
+            Self::Public => 0,
+            Self::Encrypted => 1,
+            Self::Private => 2,
+        }
+    }
+
+    /// A stored key back to its level; an unknown key is `None`.
+    #[must_use]
+    pub const fn from_key(key: u8) -> Option<Self> {
+        match key {
+            0 => Some(Self::Public),
+            1 => Some(Self::Encrypted),
+            2 => Some(Self::Private),
+            _ => None,
+        }
+    }
+
+    /// The command word (`/fluxnetworks security`).
+    #[must_use]
+    pub const fn word(self) -> &'static str {
+        match self {
+            Self::Public => "public",
+            Self::Encrypted => "encrypted",
+            Self::Private => "private",
+        }
+    }
+
+    /// The name upstream's GUI shows (`gui.fluxnetworks.security.*`).
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Public => "Public",
+            Self::Encrypted => "Encrypted",
+            Self::Private => "Private",
+        }
+    }
+
+    /// A command word back to its level; an unknown word is `None`.
+    #[must_use]
+    pub fn from_word(word: &str) -> Option<Self> {
+        match word {
+            "public" => Some(Self::Public),
+            "encrypted" => Some(Self::Encrypted),
+            "private" => Some(Self::Private),
+            _ => None,
+        }
+    }
+}
+
+/// The member bound per network (the store's cap; upstream's map is unbounded).
+pub const MAX_NETWORK_MEMBERS: usize = 256;
+
+/// One network's access record: its security level, its password and its
+/// member list with each member's access level. The owner is the creation
+/// record's (`NetworkCreation::owner`), as upstream keeps the owner in the
+/// network's member map as OWNER.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NetworkSecurity {
+    /// `FluxNetwork.mSecurityLevel`.
+    pub level: SecurityLevel,
+    /// `ServerFluxNetwork.mPassword`.
+    pub password: String,
+    /// Members and their levels, insertion order (the owner is not stored).
+    pub members: Vec<(u128, AccessLevel)>,
+}
+
+impl NetworkSecurity {
+    /// A member's stored level, if they are one.
+    #[must_use]
+    pub fn member(&self, player: u128) -> Option<AccessLevel> {
+        self.members
+            .iter()
+            .find(|(uuid, _)| *uuid == player)
+            .map(|(_, level)| *level)
+    }
+
+    /// Set (or add) a member's level; returns whether anything changed. Past
+    /// the bound a new member is refused (`false`), an existing one still moves.
+    pub fn set_member(&mut self, player: u128, level: AccessLevel) -> bool {
+        if let Some((_, stored)) = self.members.iter_mut().find(|(uuid, _)| *uuid == player) {
+            let changed = *stored != level;
+            *stored = level;
+            return changed;
+        }
+        if self.members.len() >= MAX_NETWORK_MEMBERS {
+            return false;
+        }
+        self.members.push((player, level));
+        true
+    }
+
+    /// Drop a member; returns whether one was removed.
+    pub fn remove_member(&mut self, player: u128) -> bool {
+        let before = self.members.len();
+        self.members.retain(|(uuid, _)| *uuid != player);
+        self.members.len() != before
+    }
+}
+
+/// Upstream `FluxNetwork.getPlayerAccess` (`FluxNetwork.java:246-256`) with
+/// `ServerFluxNetwork`'s super-admin override (`:186-190`): the owner answers
+/// OWNER, a member its stored level, and anyone else USER on a PUBLIC network
+/// and BLOCKED otherwise. A super admin answers OWNER (upstream's SUPER_ADMIN,
+/// the same permission set).
+#[must_use]
+pub fn access_of(
+    owner: Option<u128>,
+    security: &NetworkSecurity,
+    player: u128,
+    super_admin: bool,
+) -> AccessLevel {
+    if super_admin {
+        return AccessLevel::Owner;
+    }
+    if owner == Some(player) {
+        return AccessLevel::Owner;
+    }
+    if let Some(level) = security.member(player) {
+        return level;
+    }
+    if security.level == SecurityLevel::Public {
+        AccessLevel::User
+    } else {
+        AccessLevel::Blocked
+    }
+}
+
+/// The answer to connecting a device to a network: upstream
+/// `Messages.java:395-430` over `ServerFluxNetwork.canPlayerAccess`
+/// (`:194-200`). A usable access is allowed; otherwise a non-empty password
+/// that matches is allowed (the check never tests the security level, so a
+/// PRIVATE network with a password takes it too - upstream's quirk), an
+/// empty one is asked for, and a wrong one is refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JoinAccess {
+    Allowed,
+    PasswordRequired,
+    WrongPassword,
+}
+
+#[must_use]
+pub fn join_access(
+    owner: Option<u128>,
+    security: &NetworkSecurity,
+    player: u128,
+    password: &str,
+    super_admin: bool,
+) -> JoinAccess {
+    if access_of(owner, security, player, super_admin).can_use() {
+        return JoinAccess::Allowed;
+    }
+    if password.is_empty() {
+        return JoinAccess::PasswordRequired;
+    }
+    if !security.password.is_empty() && security.password == password {
+        JoinAccess::Allowed
+    } else {
+        JoinAccess::WrongPassword
+    }
+}
+
+/// One membership edit (`/fluxnetworks member`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MemberAction {
+    Set(AccessLevel),
+    Remove,
+}
+
+/// A membership edit's outcome, shaped from upstream's response codes
+/// (`ServerFluxNetwork.changeMembership`, `:255-330`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MemberChange {
+    Changed,
+    Unchanged,
+    NoAdmin,
+    NoOwner,
+    OwnerImmutable,
+}
+
+/// Apply one membership edit: an editor may add or re-level a member and
+/// remove one; ADMIN needs owner access; the owner's own entry is immutable
+/// (ownership transfer is not ported) and OWNER is never stored as a member.
+#[must_use]
+pub fn change_member(
+    security: &mut NetworkSecurity,
+    owner: Option<u128>,
+    actor: AccessLevel,
+    target: u128,
+    action: MemberAction,
+) -> MemberChange {
+    if !actor.can_edit() {
+        return MemberChange::NoAdmin;
+    }
+    if owner == Some(target) {
+        return MemberChange::OwnerImmutable;
+    }
+    match action {
+        MemberAction::Set(AccessLevel::Owner) => MemberChange::NoOwner,
+        MemberAction::Set(AccessLevel::Admin) if !actor.can_delete() => MemberChange::NoOwner,
+        MemberAction::Set(level) => {
+            if security.member(target) == Some(level) {
+                MemberChange::Unchanged
+            } else if security.set_member(target, level) {
+                MemberChange::Changed
+            } else {
+                MemberChange::Unchanged
+            }
+        }
+        MemberAction::Remove => {
+            if security.remove_member(target) {
+                MemberChange::Changed
+            } else {
+                MemberChange::Unchanged
+            }
+        }
+    }
+}
+
+/// The persisted security store's header line: the file's first line, marking
+/// the format version (the player store's shape).
+pub const SECURITY_STORE_HEADER: &str = "# fluxnetworks security v1";
+
+/// Format the persisted security records: the header, then one
+/// `<network id>\t<security key>\t<password|->\t<uuid:key,uuid:key|->` line per
+/// network, in network order. Upstream keeps the same fields in the level
+/// SavedData (`ServerFluxNetwork.writeCustomTag`, `:336-360`).
+#[must_use]
+pub fn format_security_store(records: &std::collections::BTreeMap<i32, NetworkSecurity>) -> String {
+    let mut out = String::from(SECURITY_STORE_HEADER);
+    out.push('\n');
+    for (network, record) in records {
+        let password = if record.password.is_empty() {
+            "-"
+        } else {
+            record.password.as_str()
+        };
+        let members = if record.members.is_empty() {
+            "-".to_string()
+        } else {
+            record
+                .members
+                .iter()
+                .map(|(uuid, level)| format!("{uuid:032x}:{}", level.key()))
+                .collect::<Vec<_>>()
+                .join(",")
+        };
+        out.push_str(&format!(
+            "{network}\t{}\t{password}\t{members}\n",
+            record.level.key()
+        ));
+    }
+    out
+}
+
+/// Parse the persisted security records, skipping malformed lines and member
+/// entries instead of losing the rest (the store rule). A repeated network
+/// keeps its first line, as a creation record never changes owner.
+#[must_use]
+pub fn parse_security_store(text: &str) -> std::collections::BTreeMap<i32, NetworkSecurity> {
+    let mut records = std::collections::BTreeMap::new();
+    for raw in text.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let mut fields = line.split('\t');
+        let (Some(id), Some(level), Some(password), Some(members), None) = (
+            fields.next(),
+            fields.next(),
+            fields.next(),
+            fields.next(),
+            fields.next(),
+        ) else {
+            continue;
+        };
+        let Ok(network) = id.trim().parse::<i32>() else {
+            continue;
+        };
+        let Some(level) = level
+            .trim()
+            .parse::<u8>()
+            .ok()
+            .and_then(SecurityLevel::from_key)
+        else {
+            continue;
+        };
+        let password = match password.trim() {
+            "-" => String::new(),
+            given => given.to_string(),
+        };
+        let mut list: Vec<(u128, AccessLevel)> = Vec::new();
+        let members = members.trim();
+        if members != "-" {
+            for entry in members.split(',') {
+                let Some((uuid, key)) = entry.split_once(':') else {
+                    continue;
+                };
+                if !(uuid.len() == 32 && uuid.bytes().all(|b| b.is_ascii_hexdigit())) {
+                    continue;
+                }
+                let Ok(uuid) = u128::from_str_radix(uuid, 16) else {
+                    continue;
+                };
+                let Some(level) = key
+                    .trim()
+                    .parse::<u8>()
+                    .ok()
+                    .and_then(AccessLevel::from_key)
+                else {
+                    continue;
+                };
+                if list.iter().all(|(seen, _)| *seen != uuid) {
+                    list.push((uuid, level));
+                }
+            }
+        }
+        records.entry(network).or_insert(NetworkSecurity {
+            level,
+            password,
+            members: list,
+        });
+    }
+    records
+}
+
+/// One wireless set's outcome, upstream `Messages.java:642-675`: accepted
+/// whole, refused whole, or the mode alone applied with the network kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WirelessChange {
+    /// Both the requested network and mode were stored.
+    Applied,
+    /// The network was refused but the mode (an enabling-less one) was stored.
+    ModeOnly,
+    /// The whole request was refused: nothing changed.
+    Refused,
+}
+
+/// Whether a wireless set is rejected: upstream's `reject` boolean
+/// (`Messages.java:659-661`). A valid network needs a usable access level
+/// **and** a member entry; the owner counts as a member because upstream keeps
+/// the owner in the member map as OWNER (`FluxNetwork.java:98`), while this
+/// port stores the owner beside the members. An invalid network is allowed
+/// (the setting can be cleared), and the super admin's access override does
+/// not bypass the member test (upstream runs `getMemberByUUID` beside
+/// `checkTokenFailed`, which alone consults the super-admin flag).
+#[must_use]
+pub fn wireless_rejected(
+    network_valid: bool,
+    owner: Option<u128>,
+    security: &NetworkSecurity,
+    player: u128,
+    super_admin: bool,
+) -> bool {
+    if !network_valid {
+        return false;
+    }
+    let usable = access_of(owner, security, player, super_admin).can_use();
+    let member = owner == Some(player) || security.member(player).is_some();
+    !(usable && member)
+}
+
+/// Apply a wireless set request to `current`: on accept both fields are
+/// stored; on reject an enabling mode is refused whole (upstream answers
+/// `RESPONSE_REJECT`), while a non-enabling one still stores the mode and keeps
+/// the network (`Messages.java:662-673`).
+#[must_use]
+pub fn change_wireless(
+    current: WirelessSetting,
+    request: WirelessSetting,
+    rejected: bool,
+) -> (WirelessSetting, WirelessChange) {
+    if !rejected {
+        return (request, WirelessChange::Applied);
+    }
+    if request.mode & WIRELESS_ENABLE != 0 {
+        return (current, WirelessChange::Refused);
+    }
+    (
+        WirelessSetting {
+            network: current.network,
+            mode: request.mode,
+        },
+        WirelessChange::ModeOnly,
+    )
 }
 
 /// The registered server config whole (`FluxConfig.Server`): the
@@ -1336,6 +1963,84 @@ pub const fn keeps_chunk_loaded(
     enable_chunk_loading: bool,
 ) -> bool {
     enable_chunk_loading && network != INVALID_NETWORK && !matches!(kind, DeviceKind::Storage)
+}
+
+/// Whether a device placed into water starts waterlogged: upstream's
+/// `FluxConnectorBlock.getStateForPlacement` sets WATERLOGGED from the
+/// fluid at the clicked position, and only the plug and the point are
+/// `SimpleWaterloggedBlock` (storages and the controller are not).
+#[must_use]
+pub const fn placement_waterlogged(kind: DeviceKind, in_water: bool) -> bool {
+    in_water && matches!(kind, DeviceKind::Plug | DeviceKind::Point)
+}
+
+/// The six connection property names in `Direction.get3DDataValue` order
+/// (upstream `FluxConnectorBlock.SIDES_CONNECTED`): the bit a side sets in
+/// [`connection_mask`] is its index here.
+pub const SIDE_PROPERTIES: [&str; 6] = ["down", "up", "north", "south", "west", "east"];
+
+/// Whether one face of a connector is connected: the neighbour answers the
+/// energy capability through that side, is not on the block blacklist, and
+/// is not a device of this same network (upstream's
+/// `EnergyUtils.getConnector` null cases, with this port's slice-1 rule
+/// that a device of another network is an outside block).
+#[must_use]
+pub const fn side_connected(
+    has_capability: bool,
+    blacklisted: bool,
+    same_network_device: bool,
+) -> bool {
+    has_capability && !blacklisted && !same_network_device
+}
+
+/// The six side booleans as one mask, bit `i` for `SIDE_PROPERTIES[i]`
+/// (upstream's `mFlags & SIDES_CONNECTED_MASK`).
+#[must_use]
+pub const fn connection_mask(sides: [bool; 6]) -> u8 {
+    let mut mask = 0u8;
+    let mut index = 0;
+    while index < 6 {
+        if sides[index] {
+            mask |= 1 << index;
+        }
+        index += 1;
+    }
+    mask
+}
+
+/// The two arm boxes (cable, plate) a connected side adds to a connector's
+/// shape, in block units: upstream `FluxShapes.CONNECTORS_ROTATED_VOXELS`
+/// — the DOWN base boxes rotated per `FluxShapes.rotateToDirection`.
+/// An out-of-mask index yields empty boxes.
+#[must_use]
+pub const fn arm_boxes(side: usize) -> [[f64; 6]; 2] {
+    match side {
+        0 => [
+            [0.4375, 0.0625, 0.4375, 0.5625, 0.375, 0.5625],
+            [0.3125, 0.0, 0.3125, 0.6875, 0.0625, 0.6875],
+        ],
+        1 => [
+            [0.4375, 0.625, 0.4375, 0.5625, 0.9375, 0.5625],
+            [0.3125, 0.9375, 0.3125, 0.6875, 1.0, 0.6875],
+        ],
+        2 => [
+            [0.4375, 0.4375, 0.0625, 0.5625, 0.5625, 0.375],
+            [0.3125, 0.3125, 0.0, 0.6875, 0.6875, 0.0625],
+        ],
+        3 => [
+            [0.4375, 0.4375, 0.625, 0.5625, 0.5625, 0.9375],
+            [0.3125, 0.3125, 0.9375, 0.6875, 0.6875, 1.0],
+        ],
+        4 => [
+            [0.0625, 0.4375, 0.4375, 0.375, 0.5625, 0.5625],
+            [0.0, 0.3125, 0.3125, 0.0625, 0.6875, 0.6875],
+        ],
+        5 => [
+            [0.625, 0.4375, 0.4375, 0.9375, 0.5625, 0.5625],
+            [0.9375, 0.3125, 0.3125, 1.0, 0.6875, 0.6875],
+        ],
+        _ => [[0.0; 6]; 2],
+    }
 }
 
 /// One blacklist entry as `EnergyUtils.reloadBlacklist` accepts it
@@ -1614,6 +2319,97 @@ pub fn comparator_strength(energy: i32, capacity: i32) -> i32 {
     }
 }
 
+// ---- slice 27: the network statistics (upstream's `NetworkStatistics`) ---------------------
+//
+// A network's statistics refresh on its own tick: upstream samples the external
+// transfer change of its plugs and points every five ticks and publishes the
+// average FE/t every twenty, together with a device recount and the summed
+// buffers. This port already computes every tick's exact external moves in the
+// level pass, so the window sums them and divides by its length (upstream's
+// four samples approximate the same average).
+
+/// The ticks one statistics window averages over (`NetworkStatistics`
+/// publishes every 20 ticks).
+pub const STATS_WINDOW: i64 = 20;
+
+/// One network's transfer statistics: upstream's `NetworkStatistics` fields
+/// that live on the server, the published average FE/t in and out, the device
+/// counts and the summed buffers and stored energy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct NetworkStatistics {
+    /// Ticks recorded in the open window.
+    ticks: i64,
+    /// FE received by plugs in the open window.
+    input: i64,
+    /// FE sent by points in the open window.
+    output: i64,
+    /// The last published average FE/t received (`energyInput`).
+    pub energy_input: i64,
+    /// The last published average FE/t sent (`energyOutput`).
+    pub energy_output: i64,
+    /// Plug devices.
+    pub plugs: i32,
+    /// Point devices.
+    pub points: i32,
+    /// Controller devices.
+    pub controllers: i32,
+    /// Storage devices.
+    pub storages: i32,
+    /// The summed buffers of the non-storage devices (`totalBuffer`).
+    pub total_buffer: i64,
+    /// The summed buffers of the storages (`totalEnergy`).
+    pub total_energy: i64,
+}
+
+impl NetworkStatistics {
+    /// Records one tick's external moves (FE pulled in by plugs, pushed out by
+    /// points) and publishes the averages once the window closes.
+    pub fn record_tick(&mut self, pulled: i32, pushed: i32) {
+        self.input += i64::from(pulled);
+        self.output += i64::from(pushed);
+        self.ticks += 1;
+        if self.ticks >= STATS_WINDOW {
+            self.energy_input = self.input / STATS_WINDOW;
+            self.energy_output = self.output / STATS_WINDOW;
+            self.input = 0;
+            self.output = 0;
+            self.ticks = 0;
+        }
+    }
+
+    /// Records FE sent by a controller's wireless charging into the open
+    /// window's output: upstream counts the controller's sends as its point
+    /// change in the same statistic.
+    pub fn record_output(&mut self, pushed: i32) {
+        self.output += i64::from(pushed);
+    }
+
+    /// Recounts the network's devices and their buffers: a storage is the
+    /// network's stored energy, every other device its buffer.
+    pub fn census(&mut self, members: impl Iterator<Item = (DeviceKind, i32)>) {
+        self.plugs = 0;
+        self.points = 0;
+        self.controllers = 0;
+        self.storages = 0;
+        self.total_buffer = 0;
+        self.total_energy = 0;
+        for (kind, buffer) in members {
+            let buffer = i64::from(buffer);
+            match kind {
+                DeviceKind::Plug => self.plugs += 1,
+                DeviceKind::Point => self.points += 1,
+                DeviceKind::Controller => self.controllers += 1,
+                DeviceKind::Storage => {
+                    self.storages += 1;
+                    self.total_energy += buffer;
+                    continue;
+                }
+            }
+            self.total_buffer += buffer;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1637,6 +2433,143 @@ mod tests {
             buffer,
             ..Device::new(DeviceKind::Storage, 1)
         }
+    }
+
+    /// Upstream `FluxConnectorBlock.getStateForPlacement`: only the two
+    /// connectors (plug, point) start waterlogged when placed into water;
+    /// storages and the controller are not SimpleWaterloggedBlock.
+    /// Upstream `FluxConnectorHandler.updateSideTransfer`: a side connects
+    /// when the neighbour answers the energy capability through it, is not
+    /// blacklisted, and is not a device of this same network (this port's
+    /// slice-1 outside-block rule). Mask bits follow
+    /// `Direction.get3DDataValue` (down, up, north, south, west, east).
+    #[test]
+    fn connection_sides_follow_the_connector_rule() {
+        assert!(side_connected(true, false, false));
+        assert!(!side_connected(false, false, false));
+        assert!(!side_connected(true, true, false));
+        assert!(!side_connected(true, false, true));
+        assert_eq!(
+            SIDE_PROPERTIES,
+            ["down", "up", "north", "south", "west", "east"]
+        );
+        assert_eq!(
+            connection_mask([true, false, true, false, false, true]),
+            0b10_0101
+        );
+        assert_eq!(connection_mask([false; 6]), 0);
+    }
+
+    /// Upstream `FluxShapes`: per side, the cable box and plate box rotated
+    /// from the DOWN base (cable 7/16,1/16,7/16–9/16,6/16,9/16; plate
+    /// 5/16,0,5/16–11/16,1/16,11/16). Expected values computed from
+    /// `FluxShapes.rotateToDirection` independently of the implementation.
+    #[test]
+    fn connection_arms_match_flux_shapes() {
+        assert_eq!(
+            arm_boxes(0),
+            [
+                [0.4375, 0.0625, 0.4375, 0.5625, 0.375, 0.5625],
+                [0.3125, 0.0, 0.3125, 0.6875, 0.0625, 0.6875],
+            ],
+            "down: the unrotated base"
+        );
+        assert_eq!(
+            arm_boxes(1),
+            [
+                [0.4375, 0.625, 0.4375, 0.5625, 0.9375, 0.5625],
+                [0.3125, 0.9375, 0.3125, 0.6875, 1.0, 0.6875],
+            ],
+            "up"
+        );
+        assert_eq!(
+            arm_boxes(2),
+            [
+                [0.4375, 0.4375, 0.0625, 0.5625, 0.5625, 0.375],
+                [0.3125, 0.3125, 0.0, 0.6875, 0.6875, 0.0625],
+            ],
+            "north: the -z face"
+        );
+        assert_eq!(
+            arm_boxes(3),
+            [
+                [0.4375, 0.4375, 0.625, 0.5625, 0.5625, 0.9375],
+                [0.3125, 0.3125, 0.9375, 0.6875, 0.6875, 1.0],
+            ],
+            "south: the +z face"
+        );
+        assert_eq!(
+            arm_boxes(4),
+            [
+                [0.0625, 0.4375, 0.4375, 0.375, 0.5625, 0.5625],
+                [0.0, 0.3125, 0.3125, 0.0625, 0.6875, 0.6875],
+            ],
+            "west"
+        );
+        assert_eq!(
+            arm_boxes(5),
+            [
+                [0.625, 0.4375, 0.4375, 0.9375, 0.5625, 0.5625],
+                [0.9375, 0.3125, 0.3125, 1.0, 0.6875, 0.6875],
+            ],
+            "east"
+        );
+        assert_eq!(arm_boxes(6), [[0.0; 6]; 2], "off-mask sides have no arm");
+    }
+
+    /// The plate of a connected side must lie on the face that side names:
+    /// the boolean is set from the neighbour at that face (north is -z), the
+    /// carried multipart blockstate renders it there, and the stone-rest e2e
+    /// probe lands on it. `connection_arms_match_flux_shapes` alone cannot
+    /// catch a north/south swap, because the table and `arm_boxes` are the two
+    /// sides it compares (slice 29: they were both swapped).
+    #[test]
+    fn connection_arms_lie_on_their_named_face() {
+        // Direction order of SIDE_PROPERTIES: down, up, north, south, west, east.
+        const NORMALS: [[i32; 3]; 6] = [
+            [0, -1, 0],
+            [0, 1, 0],
+            [0, 0, -1],
+            [0, 0, 1],
+            [-1, 0, 0],
+            [1, 0, 0],
+        ];
+        for (side, normal) in NORMALS.iter().enumerate() {
+            let [_, plate] = arm_boxes(side);
+            let axis = normal
+                .iter()
+                .position(|value| *value != 0)
+                .expect("a side has one axis");
+            let name = SIDE_PROPERTIES[side];
+            for other in 0..3 {
+                if other == axis {
+                    continue;
+                }
+                assert_eq!(plate[other], 0.3125, "{name}: plate min on axis {other}");
+                assert_eq!(
+                    plate[other + 3],
+                    0.6875,
+                    "{name}: plate max on axis {other}"
+                );
+            }
+            if normal[axis] < 0 {
+                assert_eq!(plate[axis], 0.0, "{name}: plate starts at its face");
+                assert_eq!(plate[axis + 3], 0.0625, "{name}: plate is 1/16 thick");
+            } else {
+                assert_eq!(plate[axis], 0.9375, "{name}: plate ends at its face");
+                assert_eq!(plate[axis + 3], 1.0, "{name}: plate is 1/16 thick");
+            }
+        }
+    }
+
+    #[test]
+    fn only_connectors_waterlog_on_placement() {
+        assert!(placement_waterlogged(DeviceKind::Plug, true));
+        assert!(placement_waterlogged(DeviceKind::Point, true));
+        assert!(!placement_waterlogged(DeviceKind::Plug, false));
+        assert!(!placement_waterlogged(DeviceKind::Point, false));
+        assert!(!placement_waterlogged(DeviceKind::Storage, true));
+        assert!(!placement_waterlogged(DeviceKind::Controller, true));
     }
 
     #[test]
@@ -1787,6 +2720,14 @@ mod tests {
                 amount: 100
             }]
         );
+    }
+
+    #[test]
+    fn the_surge_toggle_reads_on_and_off() {
+        assert_eq!(surge_toggle("on"), Some(true));
+        assert_eq!(surge_toggle("off"), Some(false));
+        assert_eq!(surge_toggle("true"), None, "only the two documented words");
+        assert_eq!(surge_toggle(""), None);
     }
 
     #[test]
@@ -2690,6 +3631,102 @@ mod tests {
         assert_eq!(storage_item_buffer("minecraft:stone"), None);
     }
 
+    /// Slice 19: a storage item's CAPACITY follows the live `[energy]`
+    /// seed (upstream `getMaxEnergyStorage()` reads the config statics
+    /// on every call, `FluxStorageHandler.java:105-131`), while the
+    /// transfer stays the register-captured tier value (upstream's
+    /// singleton item handler captures it at construction, :101).
+    /// Off-tier blocks have no item buffer at any seed.
+    #[test]
+    fn item_capacity_follows_the_live_tier_seed() {
+        assert_eq!(
+            storage_item_capacity(&EnergyConfig::defaults(), BASIC),
+            Some(BASIC_CAPACITY)
+        );
+        let seeded = EnergyConfig {
+            basic_capacity: 45000,
+            herculean_capacity: 7,
+            ..EnergyConfig::defaults()
+        };
+        assert_eq!(storage_item_capacity(&seeded, BASIC), Some(45000));
+        assert_eq!(
+            storage_item_capacity(&seeded, "fluxnetworks:herculean_flux_storage"),
+            Some(7)
+        );
+        assert_eq!(
+            storage_item_capacity(&seeded, "fluxnetworks:gargantuan_flux_storage"),
+            Some(GARGANTUAN_CAPACITY)
+        );
+        assert_eq!(
+            storage_item_capacity(&seeded, "fluxnetworks:flux_plug"),
+            None
+        );
+        assert_eq!(storage_item_capacity(&seeded, "minecraft:stone"), None);
+    }
+
+    /// Slice 20: the dynamic plug buffer moves by the LIVE seed on
+    /// both sides of the frozen tier default: seeded above
+    /// (1200000 over the 800000 declaration) one insert moves the
+    /// whole seeded amount; seeded below, room stops at the seeded
+    /// capacity. Per-call limit and room both bind; negatives clamp.
+    #[test]
+    fn live_buffer_moves_by_the_seeded_amounts() {
+        // Seeded above the tier default: whole seeded insert moves.
+        assert_eq!(live_buffer_insert(0, 1200000, 1200000, 1200000), 1200000);
+        assert_eq!(live_buffer_insert(0, 1200000, 1200000, 500000), 500000);
+        // Seeded below: room binds at the seeded capacity.
+        assert_eq!(live_buffer_insert(200000, 400000, 400000, 400000), 200000);
+        assert_eq!(live_buffer_insert(400000, 400000, 400000, 400000), 0);
+        // Per-call limit below capacity binds first.
+        assert_eq!(live_buffer_insert(0, 1200000, 300000, 1200000), 300000);
+        assert_eq!(live_buffer_insert(0, 1200000, 0, 1200000), 0);
+        assert_eq!(live_buffer_insert(-5, 1200000, 1200000, -1), 0);
+        // Extract mirrors: held and limit bind.
+        assert_eq!(live_buffer_extract(1200000, 1200000, 1200000), 1200000);
+        assert_eq!(live_buffer_extract(800000, 1200000, 1200000), 800000);
+        assert_eq!(live_buffer_extract(0, 1200000, 1200000), 0);
+        assert_eq!(live_buffer_extract(500000, 0, 500000), 0);
+        assert_eq!(live_buffer_extract(500000, 300000, 500000), 300000);
+    }
+
+    /// Slice 21: the live buffer sizes a dynamic handler reads per
+    /// call — connectors (point/controller; the plug's slice-20
+    /// derivation is the same pair) take the seeded `defaultLimit`
+    /// for both capacity and transfer seed, storages take their
+    /// seeded tier pair, and anything else has no dynamic buffer.
+    #[test]
+    fn live_device_sizes_follow_the_seed_per_kind() {
+        let seeded = EnergyConfig {
+            default_limit: 1200000,
+            basic_capacity: 45000,
+            basic_transfer: 7000,
+            ..EnergyConfig::defaults()
+        };
+        assert_eq!(
+            live_device_sizes(&seeded, "fluxnetworks:flux_point"),
+            Some((1200000, 1200000))
+        );
+        assert_eq!(
+            live_device_sizes(&seeded, "fluxnetworks:flux_controller"),
+            Some((1200000, 1200000))
+        );
+        assert_eq!(
+            live_device_sizes(&seeded, "fluxnetworks:flux_plug"),
+            Some((1200000, 1200000))
+        );
+        assert_eq!(live_device_sizes(&seeded, BASIC), Some((45000, 7000)));
+        assert_eq!(
+            live_device_sizes(&seeded, "fluxnetworks:herculean_flux_storage"),
+            Some((HERCULEAN_CAPACITY, HERCULEAN_TRANSFER))
+        );
+        assert_eq!(live_device_sizes(&seeded, "fluxnetworks:flux_dust"), None);
+        assert_eq!(live_device_sizes(&seeded, "minecraft:stone"), None);
+        assert_eq!(
+            live_device_sizes(&EnergyConfig::defaults(), "fluxnetworks:flux_point"),
+            Some((DEFAULT_LIMIT, DEFAULT_LIMIT))
+        );
+    }
+
     #[test]
     fn a_wipe_preserves_energy_only_for_a_configured_storage() {
         assert!(wipe_preserves_energy(true, true));
@@ -3134,22 +4171,6 @@ mod tests {
         assert_eq!(parse_server_config(&text), seeded);
     }
 
-    /// The cap rule (`FluxNetworkData.java:112-124`, adapted to this
-    /// port's join command — notes slice 13): `-1` is unlimited, a
-    /// super admin bypasses, a network the player already joined does
-    /// not count again, and `0` refuses every new network.
-    #[test]
-    fn the_join_cap_counts_distinct_networks_and_super_admins_bypass() {
-        assert!(may_join_network(-1, false, false, 99));
-        assert!(may_join_network(5, false, false, 4));
-        assert!(!may_join_network(5, false, false, 5));
-        assert!(!may_join_network(1, false, false, 1));
-        assert!(may_join_network(1, false, true, 1));
-        assert!(may_join_network(0, true, false, 0));
-        assert!(!may_join_network(0, false, false, 0));
-        assert!(may_join_network(0, false, true, 0));
-    }
-
     /// Activation (`FluxPlayerData.java:58-60`): the key on plus the
     /// player's permission level at or above the requirement; an
     /// unreadable level never activates.
@@ -3246,6 +4267,78 @@ mod tests {
         assert_eq!(superadmin_reply(false, false), SuperadminReply::Silent);
     }
 
+    /// Slice 18: the creation cap counts networks the player OWNS
+    /// (`FluxNetworkData.createNetwork`, `:112-124`: the count of
+    /// records whose owner is the creator), not networks joined.
+    /// Assigning a device to an id that already has a creation
+    /// record is a join of an existing network, never a creation:
+    /// it is allowed at any owned count (even max 0 for a
+    /// non-super-admin), while a genuinely new record at the cap
+    /// (or any new record at max 0) is refused. -1 and super admin
+    /// bypass creation.
+    #[test]
+    fn creation_counts_owned_networks_not_joins() {
+        // Existing record: a join, always allowed.
+        assert!(may_create_network(1, false, true, 1));
+        assert!(may_create_network(0, false, true, 0));
+        assert!(may_create_network(5, false, true, 99));
+        // New record under the cap, unlimited, or super admin: allowed.
+        assert!(may_create_network(1, false, false, 0));
+        assert!(may_create_network(5, false, false, 4));
+        assert!(may_create_network(-1, false, false, 99));
+        assert!(may_create_network(1, true, false, 1));
+        assert!(may_create_network(0, true, false, 0));
+        // New record at/over the cap, or any new record at max 0: refused.
+        assert!(!may_create_network(1, false, false, 1));
+        assert!(!may_create_network(5, false, false, 5));
+        assert!(!may_create_network(0, false, false, 0));
+    }
+
+    /// Slice 18: the persisted creation records round-trip
+    /// `<network id>\t<owner uuid hex|->` per record under the v1
+    /// header; malformed lines are skipped and a repeated id keeps
+    /// its first record (a creation record never changes owner here).
+    #[test]
+    fn the_network_store_round_trips_id_and_owner() {
+        let records = vec![
+            NetworkCreation {
+                network: 901,
+                owner: Some(0xabc),
+            },
+            NetworkCreation {
+                network: 902,
+                owner: None,
+            },
+        ];
+        let text = format_network_store(&records);
+        assert_eq!(
+            text,
+            "# fluxnetworks networks v1\n901\t00000000000000000000000000000abc\n902\t-\n"
+        );
+        assert_eq!(parse_network_store(&text), records);
+        let messy = "# fluxnetworks networks v1\n\
+                     901\t00000000000000000000000000000abc\n\
+                     not-a-record\n\
+                     901\t00000000000000000000000000000def\n\
+                     903\t-\textra\n\
+                     904\t-\n";
+        assert_eq!(
+            parse_network_store(messy),
+            vec![
+                NetworkCreation {
+                    network: 901,
+                    owner: Some(0xabc),
+                },
+                NetworkCreation {
+                    network: 904,
+                    owner: None,
+                },
+            ]
+        );
+        assert_eq!(owned_network_count(&records, 0xabc), 1);
+        assert_eq!(owned_network_count(&records, 0xdef), 0);
+    }
+
     /// The persisted player store (slice 14): header plus one
     /// `<uuid>\t<flag>\t<joined csv|->` line per player, round-tripping
     /// exactly, like the wireless store (slice 8).
@@ -3300,8 +4393,8 @@ mod tests {
     }
 
     /// Joining records a distinct network once: re-joining the same id
-    /// (the already-joined free path in `may_join_network`) does not
-    /// grow the persisted set.
+    /// does not grow the persisted joined set (the record the SA/SO
+    /// rig parses; the cap itself counts owned creations, slice 18).
     #[test]
     fn a_joined_network_is_recorded_once() {
         let mut record = PlayerRecord::default();
@@ -3319,6 +4412,437 @@ mod tests {
         assert_eq!(
             network_refusal_line(902, 1),
             "Network 902 refused: maximumPerPlayer 1 reached."
+        );
+    }
+
+    /// Slice 27: the statistics publish one 20-tick window's average move
+    /// rates (upstream's `energyInput`/`energyOutput`), then start a fresh
+    /// window that does not disturb the published values until it closes.
+    #[test]
+    fn the_statistics_average_one_window_of_ticks() {
+        let mut stats = NetworkStatistics::default();
+        for _ in 0..(STATS_WINDOW - 1) {
+            stats.record_tick(120_000, 60_000);
+        }
+        assert_eq!(
+            stats.energy_input, 0,
+            "a window is only published when it closes"
+        );
+        stats.record_tick(120_000, 60_000);
+        assert_eq!(stats.energy_input, 120_000);
+        assert_eq!(stats.energy_output, 60_000);
+        // The next window starts empty: one tick does not move the published values.
+        stats.record_tick(0, 0);
+        assert_eq!(stats.energy_input, 120_000);
+        assert_eq!(stats.energy_output, 60_000);
+    }
+
+    /// Slice 27: the census is upstream's device recount plus buffer sums:
+    /// storages hold the network's stored energy, every other device its
+    /// buffer, and each kind is counted once.
+    #[test]
+    fn the_census_counts_kinds_and_sums_buffers() {
+        let mut stats = NetworkStatistics::default();
+        let members = [
+            (DeviceKind::Plug, 100),
+            (DeviceKind::Point, 200),
+            (DeviceKind::Controller, 300),
+            (DeviceKind::Storage, 400),
+            (DeviceKind::Storage, 500),
+        ];
+        stats.census(members.into_iter());
+        assert_eq!(stats.plugs, 1);
+        assert_eq!(stats.points, 1);
+        assert_eq!(stats.controllers, 1);
+        assert_eq!(stats.storages, 2);
+        assert_eq!(stats.total_buffer, 600);
+        assert_eq!(stats.total_energy, 900);
+    }
+
+    /// Slice 27: a census replaces the previous one instead of accumulating
+    /// (a broken device must leave the count, not stay in a sum).
+    #[test]
+    fn a_second_census_replaces_the_first() {
+        let mut stats = NetworkStatistics::default();
+        stats.census([(DeviceKind::Plug, 100), (DeviceKind::Storage, 40)].into_iter());
+        stats.census([(DeviceKind::Point, 7)].into_iter());
+        assert_eq!(stats.plugs, 0);
+        assert_eq!(stats.points, 1);
+        assert_eq!(stats.storages, 0);
+        assert_eq!(stats.total_buffer, 7);
+        assert_eq!(stats.total_energy, 0);
+    }
+
+    /// Slice 27: a wireless send folds into the open window's output, so the
+    /// published average counts the controller's sends as upstream's point
+    /// change does.
+    #[test]
+    fn a_wireless_send_folds_into_the_open_window() {
+        let mut stats = NetworkStatistics::default();
+        stats.record_output(30_000);
+        for _ in 0..(STATS_WINDOW - 1) {
+            stats.record_tick(0, 0);
+        }
+        stats.record_tick(0, 0);
+        assert_eq!(stats.energy_output, 1_500);
+    }
+
+    /// Slice 31: upstream's AccessLevel permissions (`AccessLevel.java:45-55`):
+    /// a blocked player can do nothing, a user can use, an admin can also edit,
+    /// and only the owner can delete.
+    #[test]
+    fn access_levels_match_upstream_permissions() {
+        assert!(!AccessLevel::Blocked.can_use());
+        for level in [AccessLevel::User, AccessLevel::Admin, AccessLevel::Owner] {
+            assert!(level.can_use(), "{level:?} can use");
+        }
+        assert!(!AccessLevel::User.can_edit());
+        assert!(AccessLevel::Admin.can_edit());
+        assert!(AccessLevel::Owner.can_edit());
+        assert!(!AccessLevel::Admin.can_delete());
+        assert!(AccessLevel::Owner.can_delete());
+        assert_eq!(AccessLevel::Owner.key(), 0);
+        assert_eq!(AccessLevel::from_key(3), Some(AccessLevel::Blocked));
+        assert_eq!(AccessLevel::from_key(4), None);
+        assert_eq!(AccessLevel::from_word("admin"), Some(AccessLevel::Admin));
+        assert_eq!(AccessLevel::from_word("nope"), None);
+    }
+
+    /// Slice 31: upstream `getPlayerAccess` (`FluxNetwork.java:246-256`): the
+    /// owner is OWNER, a member its stored level, a stranger USER on a public
+    /// network and BLOCKED otherwise; a super admin answers owner-level access.
+    #[test]
+    fn the_owner_reads_as_owner_and_a_stranger_gets_the_security_level() {
+        let owner = 0xabc_u128;
+        let member = 0xdef_u128;
+        let stranger = 0x123_u128;
+        let mut security = NetworkSecurity {
+            level: SecurityLevel::Private,
+            members: vec![(member, AccessLevel::Admin)],
+            ..NetworkSecurity::default()
+        };
+        assert_eq!(
+            access_of(Some(owner), &security, owner, false),
+            AccessLevel::Owner
+        );
+        assert_eq!(
+            access_of(Some(owner), &security, member, false),
+            AccessLevel::Admin
+        );
+        assert_eq!(
+            access_of(Some(owner), &security, stranger, false),
+            AccessLevel::Blocked
+        );
+        security.level = SecurityLevel::Public;
+        assert_eq!(
+            access_of(Some(owner), &security, stranger, false),
+            AccessLevel::User
+        );
+        security.level = SecurityLevel::Encrypted;
+        assert_eq!(
+            access_of(Some(owner), &security, stranger, false),
+            AccessLevel::Blocked
+        );
+        // A member entry wins over the public default: a blocked member stays
+        // blocked even on a public network.
+        security.members[0].1 = AccessLevel::Blocked;
+        security.level = SecurityLevel::Public;
+        assert_eq!(
+            access_of(Some(owner), &security, member, false),
+            AccessLevel::Blocked
+        );
+        // The super admin's answer is full access on any network.
+        assert_eq!(
+            access_of(Some(owner), &security, stranger, true),
+            AccessLevel::Owner
+        );
+        // An ownerless network (console creation) with no members is public.
+        let none = NetworkSecurity::default();
+        assert_eq!(access_of(None, &none, stranger, false), AccessLevel::User);
+    }
+
+    /// Slice 31: the join check, upstream `Messages.java:395-430` over
+    /// `ServerFluxNetwork.canPlayerAccess` (`:194-200`).
+    #[test]
+    fn a_password_joins_an_encrypted_network_only_when_it_matches() {
+        let owner = 0xabc_u128;
+        let stranger = 0x123_u128;
+        let encrypted = NetworkSecurity {
+            level: SecurityLevel::Encrypted,
+            password: "hunter2".to_string(),
+            members: Vec::new(),
+        };
+        assert_eq!(
+            join_access(Some(owner), &encrypted, owner, "", false),
+            JoinAccess::Allowed
+        );
+        assert_eq!(
+            join_access(Some(owner), &encrypted, stranger, "", false),
+            JoinAccess::PasswordRequired
+        );
+        assert_eq!(
+            join_access(Some(owner), &encrypted, stranger, "nope", false),
+            JoinAccess::WrongPassword
+        );
+        assert_eq!(
+            join_access(Some(owner), &encrypted, stranger, "hunter2", false),
+            JoinAccess::Allowed
+        );
+        // A super admin never needs one.
+        assert_eq!(
+            join_access(Some(owner), &encrypted, stranger, "", true),
+            JoinAccess::Allowed
+        );
+        // Upstream's password branch never tests the level: a PRIVATE network
+        // with a password also opens by password (recorded quirk).
+        let private = NetworkSecurity {
+            level: SecurityLevel::Private,
+            password: "hunter2".to_string(),
+            members: Vec::new(),
+        };
+        assert_eq!(
+            join_access(Some(owner), &private, stranger, "hunter2", false),
+            JoinAccess::Allowed
+        );
+        // A public network needs none, and a member of any level but blocked
+        // joins without one.
+        let public = NetworkSecurity::default();
+        assert_eq!(
+            join_access(None, &public, stranger, "", false),
+            JoinAccess::Allowed
+        );
+    }
+
+    /// Slice 31: the membership edit, shaped from upstream
+    /// `ServerFluxNetwork.changeMembership` (`:255-330`): an editor may add or
+    /// re-level USER and remove; ADMIN needs owner access; the owner's own entry
+    /// is immutable (ownership transfer is not ported).
+    #[test]
+    fn membership_changes_follow_the_access_matrix() {
+        let owner = 0xabc_u128;
+        let target = 0xdef_u128;
+        let mut security = NetworkSecurity::default();
+        assert_eq!(
+            change_member(
+                &mut security,
+                Some(owner),
+                AccessLevel::User,
+                target,
+                MemberAction::Set(AccessLevel::User)
+            ),
+            MemberChange::NoAdmin
+        );
+        assert_eq!(
+            change_member(
+                &mut security,
+                Some(owner),
+                AccessLevel::Admin,
+                target,
+                MemberAction::Set(AccessLevel::Admin)
+            ),
+            MemberChange::NoOwner
+        );
+        assert_eq!(
+            change_member(
+                &mut security,
+                Some(owner),
+                AccessLevel::Owner,
+                target,
+                MemberAction::Set(AccessLevel::User)
+            ),
+            MemberChange::Changed
+        );
+        assert_eq!(security.member(target), Some(AccessLevel::User));
+        assert_eq!(
+            change_member(
+                &mut security,
+                Some(owner),
+                AccessLevel::Owner,
+                target,
+                MemberAction::Set(AccessLevel::User)
+            ),
+            MemberChange::Unchanged
+        );
+        assert_eq!(
+            change_member(
+                &mut security,
+                Some(owner),
+                AccessLevel::Owner,
+                owner,
+                MemberAction::Set(AccessLevel::User)
+            ),
+            MemberChange::OwnerImmutable
+        );
+        assert_eq!(
+            change_member(
+                &mut security,
+                Some(owner),
+                AccessLevel::Owner,
+                target,
+                MemberAction::Set(AccessLevel::Owner)
+            ),
+            MemberChange::NoOwner
+        );
+        assert_eq!(
+            change_member(
+                &mut security,
+                Some(owner),
+                AccessLevel::Owner,
+                target,
+                MemberAction::Remove
+            ),
+            MemberChange::Changed
+        );
+        assert_eq!(security.member(target), None);
+        assert_eq!(
+            change_member(
+                &mut security,
+                Some(owner),
+                AccessLevel::Admin,
+                target,
+                MemberAction::Remove
+            ),
+            MemberChange::Unchanged
+        );
+        assert_eq!(
+            change_member(
+                &mut security,
+                Some(owner),
+                AccessLevel::Blocked,
+                target,
+                MemberAction::Remove
+            ),
+            MemberChange::NoAdmin
+        );
+    }
+
+    /// Slice 31: the security store's text round-trips, and a malformed line or
+    /// member entry is skipped instead of losing the rest (the store rule).
+    #[test]
+    fn the_security_store_round_trips_and_skips_malformed_lines() {
+        let mut records = std::collections::BTreeMap::new();
+        records.insert(
+            7001,
+            NetworkSecurity {
+                level: SecurityLevel::Encrypted,
+                password: "hunter2".to_string(),
+                members: vec![
+                    (0x4e8e_u128, AccessLevel::User),
+                    (0xabc_u128, AccessLevel::Admin),
+                ],
+            },
+        );
+        records.insert(7002, NetworkSecurity::default());
+        let text = format_security_store(&records);
+        assert!(text.starts_with(SECURITY_STORE_HEADER));
+        assert_eq!(parse_security_store(&text), records);
+        let malformed = "# fluxnetworks security v1\n\
+                         not-a-network\t1\tx\t-\n\
+                         7003\t9\t-\t-\n\
+                         7004\t0\t-\tzz:1,0000000000000000000000000000abcd:2\n";
+        let parsed = parse_security_store(malformed);
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(
+            parsed[&7004].members,
+            vec![(0xabcd_u128, AccessLevel::User)]
+        );
+    }
+
+    // ---- slice 32: the wireless membership check (upstream `Messages.java:642-675`) ----------
+
+    /// Slice 32: a valid wireless network needs a usable access level and a
+    /// member entry; the owner counts as one (upstream stores the owner as
+    /// OWNER in the member map, `FluxNetwork.java:98`); an invalid network is
+    /// allowed; a public stranger has USER access but no member entry; a super
+    /// admin's access override does not bypass the member test.
+    #[test]
+    fn a_wireless_set_needs_network_membership() {
+        let owner = 0xabc_u128;
+        let member = 0xdef_u128;
+        let stranger = 0x123_u128;
+        let mut security = NetworkSecurity {
+            level: SecurityLevel::Private,
+            ..NetworkSecurity::default()
+        };
+        assert!(
+            !wireless_rejected(false, Some(owner), &security, stranger, false),
+            "an invalid network can be set (the setting is cleared)"
+        );
+        assert!(
+            !wireless_rejected(true, Some(owner), &security, owner, false),
+            "the owner is a member"
+        );
+        assert!(
+            wireless_rejected(true, Some(owner), &security, stranger, false),
+            "a private stranger is rejected"
+        );
+        security.level = SecurityLevel::Public;
+        assert!(
+            wireless_rejected(true, Some(owner), &security, stranger, false),
+            "a public stranger has USER access but no member entry"
+        );
+        security.set_member(stranger, AccessLevel::User);
+        assert!(
+            !wireless_rejected(true, Some(owner), &security, stranger, false),
+            "a USER member is accepted"
+        );
+        security.set_member(stranger, AccessLevel::Blocked);
+        assert!(
+            wireless_rejected(true, Some(owner), &security, stranger, false),
+            "a blocked member is rejected"
+        );
+        security.level = SecurityLevel::Private;
+        assert!(
+            wireless_rejected(true, Some(owner), &security, member, true),
+            "a super admin who is not a member is still rejected (the member test runs beside the access check)"
+        );
+        security.set_member(member, AccessLevel::User);
+        assert!(
+            !wireless_rejected(true, Some(owner), &security, member, true),
+            "a member super admin is accepted"
+        );
+    }
+
+    /// Slice 32: a rejected request keeps the network; a non-enabling mode is
+    /// still stored (upstream stores the mode alone), an enabling one is
+    /// refused whole.
+    #[test]
+    fn a_rejected_wireless_set_keeps_the_network() {
+        let current = WirelessSetting {
+            network: 77,
+            mode: 3,
+        };
+        let enabled = WirelessSetting {
+            network: 7001,
+            mode: 3,
+        };
+        let disabled = WirelessSetting {
+            network: 7001,
+            mode: 0,
+        };
+        assert_eq!(
+            change_wireless(current, enabled, false),
+            (enabled, WirelessChange::Applied)
+        );
+        assert_eq!(
+            change_wireless(current, enabled, true),
+            (current, WirelessChange::Refused),
+            "an enabling request is refused whole"
+        );
+        assert_eq!(
+            change_wireless(current, disabled, true),
+            (
+                WirelessSetting {
+                    network: 77,
+                    mode: 0
+                },
+                WirelessChange::ModeOnly
+            ),
+            "a disable request stores the mode and keeps the network"
+        );
+        assert_eq!(
+            change_wireless(current, disabled, false),
+            (disabled, WirelessChange::Applied)
         );
     }
 }

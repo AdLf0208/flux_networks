@@ -12,12 +12,18 @@ Modes (the third argument):
 
     loaded <energy> <network>   block_entity_data carries that energy/network, and
                                 stored_energy + device_config agree with them
+    loadedany <energy> <network> as loaded, but on the stack that carries the
+                                payload (a plain leftover of the same id may precede it)
     plain                       the stack carries none of the three components
     wiped <energy>              stored_energy + block_entity_data carry that energy,
                                 with no network_id payload and no device_config
-    config <network>            slice 5, controller only: device_config and the
+    config <network> [priority surge]
+                                slice 5, controller only: device_config and the
                                 block_entity_data payload carry that network, with no
-                                payload energy and no stored_energy (config-only carry)
+                                payload energy and no stored_energy (config-only carry);
+                                with the optional pair, also the USER priority and the
+                                surge bit in both places (a surged controller keeps its
+                                user priority; the readout derives the gain one)
     energyonly                  slice 6: report the payload energy of the first
                                 stack of the item (none when it carries no payload);
                                 ok when the item is in the inventory at all
@@ -29,6 +35,27 @@ Modes (the third argument):
                                 ok when that part holds it. At this pin the
                                 player's armor/off hand save under `equipment`,
                                 not the Inventory list (save.rs player_tag)
+    components <stored> <network> <priority>
+                                the `ctl inventory` held-components string
+                                itself: stored_energy exact and device_config
+                                with that network_id and priority exact
+    componentswiped <stored>    the held-components string carries that
+                                stored_energy and no device_config
+    componentsplain            the held-components string carries neither
+                                stored_energy nor device_config
+    configcomponents <network> <priority> <surge>
+                                the held-components string carries a device_config
+                                with that network, USER priority and surge bit exact,
+                                and no stored_energy (a controller's config-only carry)
+    configenergy <network> <energy>
+                                slice 45, controller only: device_config, the
+                                block_entity_data payload and stored_energy all
+                                carry that network/energy (a charged demand buffer)
+    configenergycomponents <network> <energy>
+                                the held-components string of that drop: device_config
+                                with that network and stored_energy exact (the view
+                                omits minecraft:block_entity_data; the payload is
+                                asserted by configenergy on the /data get line)
 
 Prints shell assignments (ok=, energy=, network=, stored_energy=, has_config=) and
 exits 0 only when the expectation holds, so the assertion can fail.
@@ -36,6 +63,7 @@ exits 0 only when the expectation holds, so the assertion can fail.
 Usage: parse_carry.py "<reply line>" <item id> loaded <energy> <network>
        parse_carry.py "<reply line>" <item id> plain
        parse_carry.py "<reply line>" <item id> wiped <energy>
+       parse_carry.py "<held components>" <item id> components <stored> <network> <priority>
 """
 
 import re
@@ -93,6 +121,16 @@ def segment(line, item):
     """The SNBT entry of the first stack of `item`, by its own top-level id."""
     for entry in list_elements(line):
         if top_level_id(entry) == item:
+            return entry
+    return ""
+
+
+def segment_with_payload(line, item):
+    """The SNBT entry of the first stack of `item` that carries a
+    `minecraft:block_entity_data` payload (a plain stack of the same item can sit
+    earlier in the inventory, as a leftover from another rig)."""
+    for entry in list_elements(line):
+        if top_level_id(entry) == item and named_block(entry, "minecraft:block_entity_data") is not None:
             return entry
     return ""
 
@@ -165,10 +203,27 @@ def main(argv):
     if network is None and config is not None:
         network = number(config, "network_id")
     stored = number(entry, "fluxnetworks:stored_energy")
+    surge = number(config, "surge_mode")
     has_config = config is not None
     has_payload = payload is not None
 
     if mode == "loaded":
+        want_energy, want_network = int(argv[3]), int(argv[4])
+        ok = (has_payload and energy == want_energy and network == want_network
+              and stored == want_energy and has_config)
+    elif mode == "loadedany":
+        # As `loaded`, but reads the stack that carries the payload, not the first
+        # stack of the item (a plain leftover of the same id can precede it).
+        entry = segment_with_payload(line, item)
+        payload = named_block(entry, "minecraft:block_entity_data")
+        config = named_block(entry, "fluxnetworks:device_config")
+        energy = number(payload, "energy")
+        network = number(payload, "network_id")
+        if network is None and config is not None:
+            network = number(config, "network_id")
+        stored = number(entry, "fluxnetworks:stored_energy")
+        has_config = config is not None
+        has_payload = payload is not None
         want_energy, want_network = int(argv[3]), int(argv[4])
         ok = (has_payload and energy == want_energy and network == want_network
               and stored == want_energy and has_config)
@@ -202,6 +257,67 @@ def main(argv):
         ok = (has_payload and has_config and network == want_network
               and config is not None and number(config, "network_id") == want_network
               and energy is None and stored is None)
+        if ok and len(argv) > 5:
+            # Optional pair (controller surge-carry slice): the configuration keeps
+            # the USER priority and the surge bit, in device_config and in the
+            # payload vanilla placement merges; the readout derives the gain
+            # priority from the bit, it is never stored.
+            want_priority, want_surge = int(argv[4]), int(argv[5])
+            ok = (number(config, "priority") == want_priority
+                  and surge == want_surge
+                  and number(payload, "priority") == want_priority
+                  and number(payload, "surge_mode") == want_surge)
+    elif mode == "configcomponents":
+        # The `ctl inventory` held-components string of a controller's drop:
+        # device_config with exact network, user priority and surge bit, and no
+        # stored_energy (an empty demand buffer carries none).
+        entry = line.strip()
+        config = named_block(entry, "fluxnetworks:device_config")
+        has_config = config is not None
+        stored = number(entry, "fluxnetworks:stored_energy")
+        network = number(config, "network_id")
+        surge = number(config, "surge_mode")
+        want_network, want_priority, want_surge = int(argv[3]), int(argv[4]), int(argv[5])
+        ok = (has_config and network == want_network
+              and number(config, "priority") == want_priority
+              and surge == want_surge and stored is None)
+    elif mode == "configenergy":
+        # Slice 45: a charged controller's carry - device_config, the payload
+        # vanilla placement merges and the stored_energy mirror all carry the
+        # same network and the buffer's FE.
+        want_network, want_energy = int(argv[3]), int(argv[4])
+        ok = (has_payload and has_config and network == want_network
+              and number(config, "network_id") == want_network
+              and energy == want_energy and stored == want_energy)
+    elif mode == "configenergycomponents":
+        # The `ctl inventory` held-components string of that drop: it shows
+        # device_config and stored_energy, not minecraft:block_entity_data.
+        entry = line.strip()
+        config = named_block(entry, "fluxnetworks:device_config")
+        stored = number(entry, "fluxnetworks:stored_energy")
+        want_network, want_energy = int(argv[3]), int(argv[4])
+        ok = (config is not None and number(config, "network_id") == want_network
+              and stored == want_energy)
+    elif mode in ("components", "componentswiped", "componentsplain"):
+        # The `ctl inventory` held-components string is itself the component
+        # map (no Inventory list around it), so it is parsed as one entry.
+        entry = line.strip()
+        config = named_block(entry, "fluxnetworks:device_config")
+        stored = number(entry, "fluxnetworks:stored_energy")
+        network = number(config, "network_id")
+        surge = number(config, "surge_mode")
+        has_config = config is not None
+        payload = None
+        energy = None
+        has_payload = False
+        if mode == "components":
+            want_stored, want_network, want_priority = int(argv[3]), int(argv[4]), int(argv[5])
+            ok = (stored == want_stored and config is not None
+                  and network == want_network and number(config, "priority") == want_priority)
+        elif mode == "componentswiped":
+            ok = stored == int(argv[3]) and not has_config
+        else:
+            ok = not has_config and stored is None
     else:
         print(f"unknown mode {mode}", file=sys.stderr)
         return 2
@@ -210,6 +326,7 @@ def main(argv):
     print(f"energy={energy if energy is not None else 'none'}")
     print(f"network={network if network is not None else 'none'}")
     print(f"stored_energy={stored if stored is not None else 'none'}")
+    print(f"surge_mode={surge if surge is not None else 'none'}")
     print(f"has_config={1 if has_config else 0}")
     print(f"has_block_entity_data={1 if has_payload else 0}")
     return 0 if ok else 1
