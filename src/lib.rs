@@ -38,10 +38,9 @@ use mod_api::{
     LevelTicksHost, MenuContainer, MenuPart, MenuSlotRulesEvent, ModContainer, ModEnergyBuffer,
     NeighborChangedEvent, OnBlockPlacedByEvent, ParticleKey, ParticleOptions, PlayerTickPostEvent,
     RandomSource, RegisterCommandsEvent, RegisterConfigsEvent, Registrar, RegistrationContext,
-    RunModCommandEvent, Screen, ScreenEvent, ServerHost, ServerStartedEvent,
-    ServerStoppingEvent, SoundSource, StateForPlacementEvent, Tag, TagsUpdatedEvent, Text,
-    TicketController, TicketOwner, Transaction, ValidateTicketsEvent, WorldLifecycleEvent,
-    WorldPhase, move_energy,
+    RunModCommandEvent, Screen, ScreenEvent, ServerHost, ServerStartedEvent, ServerStoppingEvent,
+    SoundSource, StateForPlacementEvent, Tag, TagsUpdatedEvent, Text, TicketController,
+    TicketOwner, Transaction, ValidateTicketsEvent, WorldLifecycleEvent, WorldPhase, move_energy,
 };
 
 use crate::runtime::{
