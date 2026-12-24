@@ -9,10 +9,12 @@ readback of the result stack's components is the shell script's job
 (`tools/parse_carry.py`), followed by placing it and reading `/fluxnetworks
 info`.
 
-    python3 tools/breakkeep_craft.py SOCK CTL TABLE_X TABLE_Y TABLE_Z wipe|upgrade
+    python3 tools/breakkeep_craft.py SOCK CTL TABLE_X TABLE_Y TABLE_Z wipe|upgrade [ITEM]
 
-- `wipe`: one carried herculean storage in grid cell 100 -> herculean out.
-- `upgrade`: eight carried basic storages + two glass panes (the jar pattern,
+- `wipe`: one carried device in grid cell 100 -> the same item out with its
+  configuration gone (default `fluxnetworks:herculean_flux_storage`; a
+  `fluxnetworks:flux_plug` exercises the non-storage branch).
+- `upgrade`: six carried basic storages + two glass panes (the jar pattern,
   read from the shipped recipe file) -> herculean out.
 """
 import json
@@ -29,6 +31,7 @@ BASIC = "fluxnetworks:basic_flux_storage"
 def main():
     sock, ctl = sys.argv[1], sys.argv[2]
     tx, ty, tz, mode = sys.argv[3], sys.argv[4], sys.argv[5], sys.argv[6]
+    wipe_item = sys.argv[7] if len(sys.argv) > 7 else HERCULEAN
 
     def run(*args):
         out = subprocess.run([ctl, "--socket", sock, *args], text=True, capture_output=True)
@@ -78,11 +81,13 @@ def main():
     wait(5)
 
     failures = []
+    expected = HERCULEAN
     if mode == "wipe":
-        if count(HERCULEAN) < 1:
-            failures.append(f"no carried herculean storage to wipe (inventory has {count(HERCULEAN)})")
+        expected = wipe_item
+        if count(wipe_item) < 1:
+            failures.append(f"no carried {wipe_item} to wipe (inventory has {count(wipe_item)})")
         else:
-            place(HERCULEAN, [GRID[0]])
+            place(wipe_item, [GRID[0]])
     elif mode == "upgrade":
         port = Path(__file__).resolve().parents[1]
         recipe = json.loads((port / "data/fluxnetworks/recipe/herculean_flux_storage.json").read_text())
@@ -110,18 +115,18 @@ def main():
     result = [s for s in slots() if s["slot"] == RESULT]
     got = result[0] if result and result[0].get("item") else None
     print(f"{mode} result -> {json.dumps(got)}")
-    if not got or got.get("item") != HERCULEAN or got.get("count") != 1:
-        failures.append(f"expected 1 {HERCULEAN} in the result, got {got}")
+    if not got or got.get("item") != expected or got.get("count") != 1:
+        failures.append(f"expected 1 {expected} in the result, got {got}")
     else:
         run("click-slot", str(RESULT), "shift")
         wait(10)
-        if count(HERCULEAN) < 1:
+        if count(expected) < 1:
             run("click-slot", str(RESULT), "shift")
             wait(10)
-        left = count(HERCULEAN)
-        print(f"  herculean in inventory after taking: {left}")
+        left = count(expected)
+        print(f"  {expected} in inventory after taking: {left}")
         if left < 1:
-            failures.append("the crafted herculean never reached the inventory")
+            failures.append(f"the crafted {expected} never reached the inventory")
     grid_left = [s for s in slots() if s["slot"] in GRID and s.get("item")]
     if grid_left:
         failures.append(f"the grid still holds {grid_left} after the craft")
@@ -134,7 +139,7 @@ def main():
         for failure in failures:
             print(f"FAIL: {failure}")
         return 1
-    print(f"BREAKKEEP-CRAFT {mode}: crafted 1 {HERCULEAN} from carried inputs, grid empty")
+    print(f"BREAKKEEP-CRAFT {mode}: crafted 1 {expected} from carried inputs, grid empty")
     return 0
 
 

@@ -77,6 +77,9 @@ CONNECTOR_STATES = {
     "south": {"type": "boolean"},
     "west": {"type": "boolean"},
     "east": {"type": "boolean"},
+    # FluxConnectorBlock is a SimpleWaterloggedBlock (plug/point only);
+    # storages and the controller are not, upstream-faithfully.
+    "waterlogged": {"type": "boolean"},
 }
 
 # `#c:glass_panes` is NeoForge's convention tag; vanilla 26.3 has no such tag,
@@ -92,13 +95,56 @@ def json_of(jar: zipfile.ZipFile, name: str):
     return json.loads(read(jar, name))
 
 
+def _rotated(box, side):
+    """The DOWN base box turned onto `side` (0 down, 1 up, 2 north, 3 south, 4 west, 5 east).
+
+    North is -z and south +z (vanilla's Direction), matching the carried
+    multipart blockstate and the neighbour that sets the boolean.
+    """
+    x0, y0, z0, x1, y1, z1 = box
+    return [
+        [x0, y0, z0, x1, y1, z1],
+        [x0, 1 - y1, 1 - z1, x1, 1 - y0, 1 - z0],
+        [x0, 1 - z1, y0, x1, 1 - z0, y1],
+        [x0, z0, 1 - y1, x1, z1, 1 - y0],
+        [y0, 1 - z1, 1 - x1, y1, 1 - z0, 1 - x0],
+        [1 - y1, 1 - z1, z0, 1 - y0, 1 - z0, z1],
+    ][side]
+
+
+def connector_shape_table(centre):
+    # FluxShapes: per connected side, cable + plate boxes rotated from the
+    # DOWN base. Keyed by the six connection booleans in 3D-value order.
+    cable, plate = [7 / 16, 1 / 16, 7 / 16, 9 / 16, 6 / 16, 9 / 16], [
+        5 / 16,
+        0,
+        5 / 16,
+        11 / 16,
+        1 / 16,
+        11 / 16,
+    ]
+    sides = ["down", "up", "north", "south", "west", "east"]
+    values = {}
+    for mask in range(64):
+        on = [bool(mask >> i & 1) for i in range(6)]
+        boxes = [centre]
+        for i, connected in enumerate(on):
+            if connected:
+                boxes += [_rotated(cable, i), _rotated(plate, i)]
+        values[",".join("true" if s else "false" for s in on)] = boxes
+    return {"properties": sides, "values": values, "default": [centre]}
+
+
 def block_declaration(name: str) -> dict:
     decl: dict = {"template": "minecraft:iron_block", "properties": dict(COMMON)}
     if name != "flux_block":
         decl["properties"]["occludes"] = False
     if name in CENTRE_BOXES:
         decl["state_properties"] = dict(CONNECTOR_STATES)
-        decl["collision_shapes"] = {"default": [CENTRE_BOXES[name]]}
+        decl["default_state"] = {"waterlogged": "false"}
+        table = connector_shape_table(CENTRE_BOXES[name])
+        decl["collision_shapes"] = table
+        decl["shapes"] = table
     decl["item"] = True
     return decl
 
@@ -122,7 +168,14 @@ def loot_table(name: str, carried: dict) -> dict:
         entry.pop("functions", None)  # copy_components: see the docstring
         new_pool: dict = {"rolls": 1, "entries": [entry]}
         if single is not None:
-            new_pool["condition"] = single
+            # 1.21.1 wrote a predicate {"condition": "minecraft:..."}; 26.3 wants
+            # the typed {"type": "minecraft:..."}. Converted here, at the root:
+            # regenerating must not revert the 0.2.1 review fix (a world with
+            # the old wrapper refuses to load).
+            condition = single
+            if isinstance(condition.get("condition"), str):
+                condition = {"type": condition["condition"]}
+            new_pool["condition"] = condition
         out["pools"].append(new_pool)
     return out
 
