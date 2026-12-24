@@ -3269,6 +3269,24 @@ if [ "$SELFTEST" = 1 ]; then
 fi
 echo "FLUXRECIPE: with enableFluxRecipe=false reloaded mid-run, the bedrock press left all 8 redstone in the gap, made no dust (parsed counts unchanged), mined the obsidian as an ordinary click and wrote nothing into the gap; restoring true mid-run made the same press consume its redstone and the obsidian and yield exactly 8 dust again"
 
+# Slice 56: the wireless reply after a config reload can arrive later than a
+# fixed 10-tick wait; poll the exact line (bounded retry) instead of racing.
+wireless_set() { # NETWORK MODE: set the caller's wireless and wait for the exact reply
+    local want="Wireless charging set to network $1 mode $2." out
+    for _attempt in 1 2 3; do
+        say "fluxnetworks wireless $1 $2"
+        for _ in $(seq 1 10); do
+            ctrl wait 4 >/dev/null
+            out=$(ctrl messages 20)
+            if jq -r '.chat[]' <<<"$out" | grep -qx "$want"; then
+                echo "  wireless reply: $want"
+                return
+            fi
+        done
+    done
+    fail "the wireless command did not answer '$want': $(ctrl messages 20 | jq -c .chat)"
+}
+
 echo "== IB1: fluxnetworks:basic_flux_storage on itemBlackListStrings (mid-run reload) — the joined held basic gains exactly 0 =="
 rewrite_server_config true '"fluxnetworks:basic_flux_storage"'
 ctrl tp 12.5 100 20.5 >/dev/null
@@ -3278,10 +3296,7 @@ wp_holds_fresh
 ib1_from=$(wc_stack_energy)
 echo "  fresh held stack reads $ib1_from FE before joining"
 [ "$ib1_from" = 0 ] || fail "the fresh held basic already holds $ib1_from FE before the item-blacklist leg"
-say "fluxnetworks wireless 77 3"
-ctrl wait 10 >/dev/null
-ctrl messages 12 | jq -r '.chat[]' | grep -qx "Wireless charging set to network 77 mode 3." \
-    || fail "the IB1 wireless command did not answer: $(ctrl messages 12 | jq -c .chat)"
+wireless_set 77 3
 ctrl wait 80 >/dev/null
 ib1_after=$(wc_stack_energy)
 ws_devices ib1_after
@@ -3313,10 +3328,7 @@ wp_holds_fresh
 ib2_from=$(wc_stack_energy)
 echo "  fresh held stack reads $ib2_from FE while wireless is off"
 [ "$ib2_from" = 0 ] || fail "the fresh held basic already holds $ib2_from FE before the unlisted leg"
-say "fluxnetworks wireless 77 3"
-ctrl wait 10 >/dev/null
-ctrl messages 12 | jq -r '.chat[]' | grep -qx "Wireless charging set to network 77 mode 3." \
-    || fail "the IB2 wireless command did not answer: $(ctrl messages 12 | jq -c .chat)"
+wireless_set 77 3
 WC_FROM=$ib2_from
 ib2_poll=$(wc_poll_gain)
 echo "  held stack: $ib2_from -> $ib2_poll FE"
