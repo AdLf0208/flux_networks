@@ -2450,10 +2450,10 @@ expectation behind it.
 |---|---|---|
 | `defaultLimit` fresh plug/point readout (absent stored limit) | **tested** | EC0 control 800000 parsed before; EC1 seeded 400000 parsed after a mid-run reload, buffer capacity 400000 parsed |
 | `defaultLimit` runtime transfer cap (fresh plug + point) | **tested** | EC2: gargantuan-to-gargantuan at exactly 400000 FE/t on both parsed windows |
-| tier transfer/capacity derivations (fresh/absent-limit devices, live capacity) | **unit-tested** | `tier_sizes_follow_the_seeded_energy`, `a_fresh_device_takes_the_seeded_energy_defaults` (88 tests); the EC rig runs the gargantuan tier at its defaults unseeded (128,000,000 FE source set exact), so a *seeded tier* value is not observed in game |
+| tier transfer/capacity derivations (fresh/absent-limit devices, live capacity) | **tested** (slice 41) | ET1: the same fresh herculean/basic read `120000 FE/t` / `2000000 FE` before the reload (control) and `90000 FE/t` (16,000,000 FE capacity) / `1500000 FE` after seeding `herculeanTransfer=90000` + `basicCapacity=1500000` mid-run; ET2: herculean-to-herculean carried exactly 90000 FE/t on both parsed windows (run 50437594034); the rules stay unit-tested (`tier_sizes_follow_the_seeded_energy`, `a_fresh_device_takes_the_seeded_energy_defaults`) |
 | controller starting limit follows `defaultLimit` | **unit-tested path** | `controller_config_from_energy` glue assertion; WC/WS/WP legs run at the 800000 default unchanged |
-| declared block buffers (`block_energy` capacity/max_insert/max_extract) | `blocked(DefaultCapabilitiesRegistrar::block_energy)` | register-time frozen declaration (gate); keeps upstream defaults — a seeded runtime limit below the declaration is honoured by the runtime caps, a seeded value above it tops out at the declaration on capability moves |
-| storage item buffers (`ITEM_ENERGY` registration), crafting payload clamp | `blocked(item-energy registration)` | the same frozen registration; held-stack inserts and the upgrade/wipe clamp keep tier defaults |
+| declared block buffers (`block_energy` capacity/max_insert/max_extract) | **plug migrated to dynamic provider (slice 20)** (`block_entity_capability`, live `[energy]` seeds both directions); point/storage/controller declarations remain `blocked(DefaultCapabilitiesRegistrar::block_energy)` at 7ec3f5b (frozen first-enabled installed table, `default_capabilities.rs:40,83-88`) | DC-A/DC-B hosted exact (1200000 above / 400000 settle); EC2 runtime caps unchanged |
+| storage item buffers (`ITEM_ENERGY` registration), crafting payload clamp | **implemented live capacity (slice 19)**: capacity follows the seeded `[energy]` tier per call (`storage_item_capacity`), transfer stays register-captured tier value; crafting payload clamps use the live capacity | DB1 hosted (45000 exact) |
 | `[energy]` parse rules (replace/omitted/unreadable/clamp) | **unit-tested** | 3 runtime tests + format round-trips (88 tests) |
 | other `FluxConfig` keys (chunk loading, super-admin, OneProbe, …) | **not ported** | deviation 5 below; the next slice gates on `enableChunkLoading` |
 | curios slots | `blocked(no-curio-surface)` | unchanged row |
@@ -3071,7 +3071,7 @@ the transfer legs are green in the same run.
 | set-others by a level-3+ source (in game) | **not tested in game** | unit-tested (`may_set_super_admin`); the e2e drives the self branch only — next slice |
 | activation refusal reply / unchanged-flag reply wording | **not upstream** | port lines (deviation 3); the rule itself is unit-tested |
 | configurator GUI toggle (`Messages.java:274` packet route) | `blocked(no configurator GUI surface)` | gate; the command carries the same self rule |
-| network creation / owner records (`FluxNetworkData.createNetwork`) | `blocked(no network creation/owner surface at pin 11cd443)` | slice-13 row stands, not retried |
+| network creation / owner records (`FluxNetworkData.createNetwork`) | **superseded by slice 18**: owned-creation records `(id, owner)` persisted in `networks.tsv`, cap counts owned creations; upstream GUI-packet fields (name/colour/security/password/members) remain `blocked(no configurator GUI surface)` | slice 18 NC1/NC2 hosted |
 | declared block buffers (`block_energy` capacity/max_insert/max_extract) | `blocked(DefaultCapabilitiesRegistrar::block_energy)` | slice-11 row, unchanged |
 | storage item buffers (`ITEM_ENERGY` registration), crafting payload clamp | `blocked(item-energy registration)` | slice-11 row, unchanged |
 | curios slots | `blocked(no-curio-surface)` | unchanged row |
@@ -3516,19 +3516,5829 @@ Skills: superpowers/using-superpowers, writing-plans, test-driven-development, s
 Package: `fluxnetworks.hmod`, **194,391 B**, sha256
 `083064d9352e331715b4c2a88c70077264668dba9c9c3b9e206928aa738a5c4d`.
 
+## Slice 18 — the cap counts owned creations: persisted creation records (0.2.18)
+
+**Pin:** Horizon `7ec3f5b46c2cd06bff377e8080bffef3e7edff19` + horizon-mixins
+`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`, launcher 0.2.110. **Version 0.2.18**
+(verified unused vs registry main via the GitLab API at gate; 0.2.17 already
+published #2314 — not duplicated). Class `content`, tier `machines`, MIT rank 0.
+
+### Gate first (upstream + landed + pin surfaces, before any edit)
+
+Evidence: `ports/_shared/evidence/fluxnetworks/netcreate/gate.md`. Licence/dispatch
+exit 0. `build-slot.sh` hit once at gate — the designed exit-77 GH-primary stub —
+and the slice stayed hosted throughout (gh-slice.sh present and used).
+
+- **Upstream:** `FluxNetworkData.java:31` SavedData record store (:73 data-storage
+  `fluxnetworksdata`, NBT `networks` list + `uniqueID`); creation cap :112-124
+  counts networks whose **owner** is the creator (super-admin flag bypass,
+  `max <= 0` refuses all, −1 unlimited); record fields
+  (FluxNetwork.java:352-358: id, name, colour, owner_uuid, security_level, members);
+  sole creation entry is the FluxMenu GUI packet (Messages.java:319,344-351,
+  RESPONSE_NO_SPACE on refusal).
+- **Landed before this slice:** join-adaptive cap (slice 13/14): `may_join_network`
+  counted distinct joined ids in `players.tsv` (`<uuid>\t<flag>\t<joined csv>`);
+  joined set still recorded today (the SA/SO rig parses it) but no longer capped on.
+- **Pin surfaces per part:** storage EXISTS (`world_data_files()`, SDK
+  `host/config.rs:220` — the players.tsv route, proven at pin since slice 17);
+  readback EXISTS (the load/replace pattern); creation write point EXISTS in port
+  terms (first assignment of an id in the network handler); upstream GUI-packet
+  creation + name/colour/security/password/member fields do NOT exist
+  (`blocked(no configurator GUI surface)`, zero menu/payload surface in the port).
+
+### What changed
+
+| File | Change |
+|---|---|
+| `src/runtime.rs` | `NetworkCreation { network, owner }`, `NETWORKS_STORE_HEADER`, `format_network_store`/`parse_network_store` (malformed skipped, repeated id keeps first record), `owned_network_count`, `may_create_network(max, super_admin, record_exists, owned_count)` replacing `may_join_network` (join-cap test replaced by creation edges) |
+| `src/lib.rs` | `networks.tsv` world-data store (load at server start, flush at stop/world-close, FIFO bound 4096); network handler: cap check is now creation-based (record exists → join, never capped; else owned-count rule), refusal writes no record and moves no device; on successful assignment a first-time id records `(id, owner)` (console creations owner `-`) and persists at once |
+| `horizon-mod.toml`, `Cargo.toml` | 0.2.17 → **0.2.18**, description names creation counting |
+| `tools/e2e.sh` | NC1/NC2 after SO7: store header/record/owner-count parsing; guest (flag off, owned {907,908}, cap 1) joins host-created 901 past the cap with the store byte-identical, then creation of 910 refused exact with no record and device unchanged, then superadmin creation of 910 recorded to the guest (owned count 3); SELFTEST inverts the created-count read (behind the standing NS1 inversion) |
+
+TDD (hosted form — build slots are stubs): RED run **49533120477** (gh-slice
+prepare @ `6021dc2`): ladder unit **EXIT:101** (`E0422 NetworkCreation`,
+`E0425 may_create_network` cannot find) while the game e2e still passed on the
+old behaviour (cfg(test) is not in the game build) — overall run failure, exact
+red. GREEN run below.
+
+### In-game proof — Tier G hosted (gh-slice.sh, whole pipeline)
+
+Run **49542317749** @ `d91b8f7`: ladder ✓ 2m44s (**107 passed**, clippy/fmt
+EXIT:0), released launcher 0.2.110 native-build `EXIT:0` direct, default
+**PASS + EXIT:0**, inverted SELFTEST **FAIL + EXIT:1** (standing NS1 inversion;
+the NC2 created-count inversion sits behind it). Verbatim:
+
+```
+NETCREATE-JOIN-EXISTING: at maximumPerPlayer=1 with the guest owning {907,908} creations and its flag off, assigning plug B to the host-created 901 answered exact in guest chat and read 901 parsed, the networks store sha256 was byte-identical (5c0034a052e36ccbafe487820fbfa19890c899815182d1b023f2f989842cfa37, parsed file), the guest owned count stayed 2, and plug B then re-read 908 on its own record
+NETCREATE-CREATED: the capped guest's creation of 910 was refused with the exact reply in guest chat while plug B still read 908 parsed, the networks store sha256 was byte-identical and no 910 record existed (parsed); after the host set the guest superadmin on (exact reply in guest chat), the same assignment created 910 past the cap reading 910 exact, with record 910 owned by the guest uuid parsed in networks.tsv and its owned count at 3
+```
+
+SI1/SI2 silence legs and SA/SO changed legs green in the same run. Logs mirrored
+to `evidence/github-actions-probes/fluxnetworks/run-49542317749/` (flat gh-slice
+layout) and `evidence/fluxnetworks-e2e/e2e-slice18-gh-{launcher,selftest}.log`.
+No local/fallback legs (no vision claim — harness has zero screenshots; the
+build-slot stub hit is recorded at gate). The delivered root `.hmod` was built
+bare-local ×2 byte-identical (`CMP_OK`) as an artefact only — every test/ladder/
+e2e leg ran hosted; `verify-sdk-package` 1/1 exit 0 on the root bytes (its
+check/fits rows read prior evidence logs; the hosted ladder/native-build are the
+0.2.18 compile proof).
+
+### Deviations (slice 18)
+
+1. **Creation moment is the port's, fields are the cap's.** Upstream creates a
+   full record (name, colour, security, password, members) from the FluxMenu GUI
+   packet before any device joins; the port records `(id, owner)` at a player's
+   first assignment of the id via the harness command. A network whose first
+   device arrives preset (carried BE data) gets its record from the first player
+   assignment instead. Name/colour/security/member semantics remain
+   `blocked(no configurator GUI surface)` (slice-14 row updated above).
+2. **Console creations record owner `-`** and consume nobody's quota (upstream
+   creation always comes from a player packet; the console form is the port's
+   harness control, as before).
+3. **The joined set persists but no longer caps.** `players.tsv` joined lists are
+   still recorded on assignment (SA/SO rig parses them); the cap reads owned
+   creations only. Unlinking a device forgets neither (both persist, as upstream
+   records persist independent of devices).
+4. **FIFO bound 4096 records** (the player store's shape): past it the oldest
+   creation record is evicted and that id next assigns as a fresh creation.
+   Upstream's map is unbounded.
+
+### Artefact cleanup (idle-checked via hosted run state)
+
+Hosted-only legs created no local/remote export caches or native builds.
+Deleted this slice's bare-local build duplicates:
+`/tmp/opencode/flux18-b1.hmod` (196914 B) and
+`ports/fluxnetworks/target/horizon-mod/fluxnetworks.hmod` (196914 B, duplicate
+of the delivered root file); gh-slice prepare clones remove themselves on exit.
+No `*.per-port` trees; delivered root `.hmod` and evidence logs kept.
+
+### Changelog for 0.2.18
+
+> The maximumPerPlayer cap now counts networks a player created, as upstream
+> counts owned records (FluxNetworkData.java:112-124): a creation record
+> (network id, owner) is persisted in the save at a player's first assignment
+> of the id, joining an id that already has a record is never capped, and a
+> refused creation writes no record and moves no device. Proven hosted (run
+> 49542317749, released launcher 0.2.110): at cap 1 the capped guest joined the
+> host-created 901 past the cap with the store byte-identical, its creation of
+> 910 was refused exact with plug B unchanged and no record written, and a
+> superadmin creation of 910 past the cap recorded the guest as owner (owned
+> count 3, parsed in networks.tsv). Package 196914 B, sha256
+> bb1f2e5f96615d4ce6dcd0ffd4054b61c66d8f38181cfdbcbc6f90f4053838eb,
+> verify-sdk-package 1/1, 107 tests.
+
+Skills: superpowers/using-superpowers, writing-plans, test-driven-development, systematic-debugging, verification-before-completion; BeautifulRust/rust-best-practices
+
+Package: `fluxnetworks.hmod`, **196,914 B**, sha256
+`bb1f2e5f96615d4ce6dcd0ffd4054b61c66d8f38181cfdbcbc6f90f4053838eb`.
+
+## Slice 19 — declared buffers re-gated: item capacity goes live, block declaration closes blocked at 7ec3f5b (0.2.19)
+
+**Pin:** Horizon `7ec3f5b46c2cd06bff377e8080bffef3e7edff19` + horizon-mixins
+`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`, launcher 0.2.110. **Version 0.2.19**
+(verified unused vs registry main via the GitLab API at gate; 0.2.18 published
+manual PR #2325 — not duplicated). Class `content`, tier `machines`, MIT rank 0.
+
+### Gate first (per-row verdicts, before any edit)
+
+Evidence: `ports/_shared/evidence/fluxnetworks/buffers/gate.md`. Licence/dispatch
+exit 0. Whole pipeline hosted via `gh-slice.sh` (build-slot stubs not invoked).
+
+- **Upstream:** capacity LIVE per call (`FluxStorageHandler.java:105-131`
+  `getMaxEnergyStorage()` reads the `FluxConfig` statics; receive/request read
+  it every call :48,55); transfer FROZEN at handler construction (:101 `super(
+  FluxConfig.basicTransfer)`, singleton item handlers `FluxStorageItem.java:22,34`
+  capture it at registration, block handlers at BE placement); block capabilities
+  are the BE-owned handler instances (`RegistryBlockEntityTypes.java:38-46`).
+- **Block row — audit-close `blocked(DefaultCapabilitiesRegistrar::block_energy)`
+  dated 7ec3f5b:** the declaration route is unchanged-frozen (SDK
+  `parts/default_capabilities.rs:40` register-time declaration; `:83-88`
+  `first_enabled(installed table)` readback; `ModEnergyBuffer` fields at
+  `item/containers.rs:241-252` exist but are consumed before `config_loading`
+  can seed them). Runtime caps already honour seeds (EC2, green again in the
+  slice-19 run). A dynamic `block_entity_capability` provider exists
+  (`parts/block_entities.rs:194-204`) but replacing the declaration means the
+  port managing the BE `energy` int the game's default provider owns
+  (`item/energy_capability.rs:24-35`) including ticking-BE refusal semantics —
+  recorded as a future core-path migration (next slice), not declaration seeding.
+- **Item row — implement:** registration is already a dynamic closure
+  (`lib.rs` `r.item_capability(&ITEM_ENERGY, …)` since slice 6) and the
+  `EnergyHandler` trait receives `host` on every call at both pins
+  (`item/energy_capability.rs:12-21`); only the captured constants froze it.
+  Capacity now reads the live `[energy]` seed per call (upstream's live-read
+  split); transfer stays register-captured (upstream's construction capture).
+  Crafting payload clamps (upgrade/wipe) switch from frozen `storage_sizes`
+  to the same live capacity.
+
+### What changed
+
+| File | Change |
+|---|---|
+| `src/runtime.rs` | `storage_item_capacity(&EnergyConfig, block) -> Option<i32>` (live tier capacity, None off-tier) + test `item_capacity_follows_the_live_tier_seed` (TDD red hosted: run 49547399821 died at fmt first, rerun 49550549066 unit `EXIT:101` E0425 → green) |
+| `src/lib.rs` | `live_storage_capacity` helper (snapshot + tier fallback); `StorageEnergy` drops captured capacity — `capacity()`, `held()` clamp and `insert()` room read live, transfers stay captured; registration destructures transfer only; both crafting clamps (upgrade/wipe payload) use live capacity |
+| `horizon-mod.toml`, `Cargo.toml` | 0.2.18 → **0.2.19**, description names live item capacities |
+| `tools/e2e.sh` | `rewrite_server_config` gains optional basicCapacity arg (default 2000000, behaviour-identical for existing calls); DB1 leg between WP2 and WP3 with a self-contained rewrite helper (the FR-section helper is defined later in the script — run 49555694787 `EXIT:127` command-not-found, kept as harness evidence): seed basicCapacity=45000 mid-run, fresh held basic settles at exactly 45000 (parsed payload, stable re-read, never overshoots), restore 2000000 before WP3; SELFTEST inverts the settled read |
+
+Two earlier hosted attempts are kept as evidence: run 49554052104 failed at the
+BK carried-placement leg (`did not place … minecraft:air`, survival placement
+timing under lavapipe; the same leg passed on rerun), and run 49555694787 at
+DB1's helper ordering (`EXIT:127`, above). Run 49561383651 proved DB1's live
+cap itself (settled 45000) and failed only on WP2 conservation accounting
+perturbed by DB1's 45000 FE transit — DB1 was moved after WP2 unchanged in
+assertion. No local/fallback legs; no screenshots (harness has none).
+
+### In-game proof — Tier G hosted (gh-slice.sh)
+
+Run **49564856286** @ `f36455c`: ladder ✓ (**108 passed**), released launcher
+0.2.110 native-build `EXIT:0`, default **PASS + EXIT:0**, inverted SELFTEST
+**FAIL + EXIT:1** (standing NS1 inversion; DB1's settled-value inversion sits
+behind it). Verbatim:
+
+```
+  held basic settled at 45000 FE under basicCapacity=45000
+DECLARED-BUFFER-ITEM: with basicCapacity=45000 reloaded mid-run, a fresh held basic charged by whole 20000 FE inserts then settled at exactly 45000 FE (parsed payload, stable on re-read), never overshooting toward the frozen 2000000 tier default
+ENERGYCONFIG: with defaultLimit=400000 reloaded mid-run, a fresh plug read limit 400000 FE/t and a 400000 FE buffer exact (parsed; the unseeded control fresh plug read 800000 exact before), and a gargantuan-to-gargantuan rig through that seeded plug and point carried exactly 400000 FE/t over both measured windows (source loss and receiver gain, parsed t= windows)
+```
+
+NC/SI/SA/SO legs green in the same run. Logs mirrored to
+`evidence/github-actions-probes/fluxnetworks/run-49564856286/` and
+`evidence/fluxnetworks-e2e/e2e-slice19-gh-{launcher,selftest}.log`. The delivered
+root `.hmod` was built bare-local ×2 byte-identical (`CMP_OK`) as an artefact
+only (slots are stubs); `verify-sdk-package` 1/1 exit 0.
+
+### Deviations (slice 19)
+
+1. **Block declaration stays frozen at upstream defaults** (audit-close above):
+   a seeded limit above the declaration still tops out at the declaration on
+   direct capability moves; seeded-below is honoured by the runtime caps (EC2).
+2. **Item transfer stays register-captured defaults.** Upstream's singleton
+   item handlers capture the boot-file transfer at construction; the port
+   registers before `config_loading`, so capture = defaults until a
+   register-time config read exists. Capacity (the live-read half) follows seeds.
+3. **Artefact cleanup:** hosted-only legs created no local/remote export caches
+   or native builds (checked `~/.cache/horizon-e2e/7ec3f5b/fluxnetworks*` —
+   absent). Deleted bare-local build duplicates: `/tmp/opencode/flux19-b1.hmod`
+   (197726 B) and `ports/fluxnetworks/target/horizon-mod/fluxnetworks.hmod`
+   (197726 B); gh-slice clones self-remove.
+
+### Changelog for 0.2.19
+
+> Held storage stacks now follow the seeded [energy] tier capacities live, as
+> upstream reads them per call (FluxStorageHandler getMaxEnergyStorage): with
+> basicCapacity seeded to 45000 mid-run a fresh held basic settles at exactly
+> 45000 FE instead of filling toward the frozen 2000000 default, and crafting
+> payload clamps use the same live capacity. Proven hosted (run 49564856286,
+> released launcher 0.2.110). The block-energy declaration stays frozen at
+> upstream defaults (blocked(DefaultCapabilitiesRegistrar::block_energy) at
+> this pin; seeded runtime caps already honoured, EC2 exact in the same run).
+> Package 197726 B, sha256
+> 30f3a79f11bbc5a648d9793f22c67360e5c6a74d2e159b2c6f62857c42bad41e,
+> verify-sdk-package 1/1, 108 tests.
+
+Skills: superpowers/using-superpowers, writing-plans, test-driven-development, systematic-debugging, verification-before-completion; BeautifulRust/rust-best-practices
+
+Package: `fluxnetworks.hmod`, **197,726 B**, sha256
+`30f3a79f11bbc5a648d9793f22c67360e5c6a74d2e159b2c6f62857c42bad41e`.
+
+## Slice 20 — the plug's buffer is dynamic: live `[energy]` seeds through `block_entity_capability` (0.2.20)
+
+**Pin:** Horizon `7ec3f5b46c2cd06bff377e8080bffef3e7edff19` + horizon-mixins
+`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`, launcher 0.2.110. **Version 0.2.20**
+(verified unused vs registry main at gate; 0.2.19 published manual PR #2347 — not
+duplicated). Class `content`, tier `machines`, MIT rank 0.
+
+### Gate first — semantics checklist (per item, before any edit)
+
+Evidence: `ports/_shared/evidence/fluxnetworks/dynblockcap/gate.md`. All items
+replicable; migration subset = **plug only** this slice (point/storage/controller
+keep frozen declarations).
+
+| Item | Verdict | Evidence |
+|---|---|---|
+| Upstream BE-owned handlers | replicable | `RegistryBlockEntityTypes.java:38-46` registerBlockEntity → instance; `TileFluxStorage.java:22,27` owns it; capacity live `FluxStorageHandler.java:105-131`, limit construction-time `:101` |
+| Frozen declaration sites | documented | SDK `parts/default_capabilities.rs:40` register-time declaration, `:83-88` first-enabled installed-table readback; `ModEnergyBuffer` fields `item/containers.rs:241-252`; consumed once at `block_entity_ticks.rs:335-337` |
+| Dynamic provider surface | present | `parts/block_entities.rs:194-204` `block_entity_capability` (game first, then mods, first wins; `_before_game` variant); `BlockSide{level,pos,side}` (`item/capability.rs:30-37`); campaign precedent per-BE dynamic handlers (mekanism `WasherFluidTank`, support.rs:4418+) |
+| BE `energy` int ownership | replicable | declaration amount lives in the same BE int (containers.rs doc; pin `native_energy.rs:14-20,63-90`); dynamic handler reads/writes it via `data()`/`merge_data` (port's existing device-field route) |
+| Ticking-BE refusal | replicable | declaration refuses via placeholder swap-out (`native_energy.rs:41-59`, gate `:56`); dynamic declines when `host.block_entity(level,pos)` returns None (lookup filters placeholders, `native_block_entity_refs.rs:40-48,746-754`) — no kind re-check needed (provider is keyed by plug kind; an earlier kind-guard draft was removed after the provider-chain read showed enumeration itself resolves kind via `BlockSide::kind`, `item/capability.rs:228-232`) |
+| Face rules | replicable | declaration checks `insert_faces/extract_faces` per side (`native_energy.rs:66-72`); port declares all-true, handler accepts any side incl. None |
+| Transaction write route | replicable | `merge_data` journals under the current transaction — abort restores the BE (generated `mod_api_generated_host.rs:85-87`), same journal the declaration handler uses (`journal_block_entity`, native_energy.rs:81) |
+| Declaration removal effect | contained | game ENERGY default (`energy_capability.rs:24-35`) declines without a declaration (`energy_buffer` None, native_energy.rs:41-59), then mod providers answer (`parts/capabilities.rs:128-157` ask order); pin-wide `mod_energy` consumers are only native_energy + the install site (grep-verified); BE type coverage is the separate `block_entity_type` declaration, kept |
+
+### What changed
+
+| File | Change |
+|---|---|
+| `src/runtime.rs` | `live_buffer_insert`/`live_buffer_extract` pure rules (live capacity/limit moved amounts, declaration `insert_amount`/`extract_amount` shape) + test `live_buffer_moves_by_the_seeded_amounts` (seeded-above 1200000 whole-move, seeded-below room/settle, limit-bound, negative clamps). TDD red hosted: run 49569750862 unit `EXIT:101` E0425 → green |
+| `src/lib.rs` | `DynamicPlugEnergy` handler (BE `energy` int read/write via data/merge_data; capacity = live seeded `defaultLimit`; per-call limit = persisted BE `limit` int or that seed — `device_from_energy`'s plug derivation); plug registration drops its `block_energy` declaration and answers `block_entity_capability(&ENERGY, plug_kind, …)` declining only where no live BE stands. Point/storage/controller registrations unchanged |
+| `horizon-mod.toml`, `Cargo.toml` | 0.2.19 → **0.2.20**, description names live plug buffers |
+| `tools/e2e.sh` | DC-A/DC-B after EC2: foreign point (other network, adjacent) pushes into the seeded plug — above (1200000) settles exact whole-seeded, below (400000) settles at seeded capacity stable; SELFTEST inverts each settled read naming observed |
+
+Attempts kept: 49574153661 clippy `question_mark` ×2 + DC preload clamp
+(`EXIT:101`/`EXIT:1`); 49577640547 DC-A plug stayed 0 — rig geometry (point
+not adjacent to plug; EC2 in the same run proved the provider answers);
+49581029822 same geometry (kind-guard removal alone changed nothing);
+49584843599 green after adjacency fix. No screenshots: harness has zero
+screenshot calls and the mirror carried no PNGs (parsed-state only).
+
+### In-game proof — Tier G hosted (gh-slice.sh, ROUTE_DECISION backend=github kind=full)
+
+Run **49584843599** @ `bfd0941`: ladder ✓ (**109 passed**), released launcher
+0.2.110 native-build `EXIT:0`, default **PASS + EXIT:0**, inverted SELFTEST
+**FAIL + EXIT:1** (standing NS1 inversion; DC settled-read inversions behind):
+
+```
+DYNAMIC-BUFFER-ABOVE: with defaultLimit=1200000 seeded above the tier default, the plug took the whole seeded 1200000 FE in one push cycle (parsed buffer exact, stable on re-read) — the frozen 800000 declaration would have capped it at 800000 FE
+DYNAMIC-BUFFER-BELOW: with defaultLimit=400000 seeded below the tier default, the plug settled at exactly 400000 FE (parsed buffer exact, stable on re-read) while its foreign point kept offering pushes — the frozen 800000 declaration would have filled it to 800000 FE
+```
+
+EC2/NC/SI/SA/SO green in the same run. Logs mirrored to
+`evidence/github-actions-probes/fluxnetworks/run-49584843599/` and
+`evidence/fluxnetworks-e2e/e2e-slice20-gh-{launcher,selftest}.log`. Root
+`.hmod` built bare-local ×2 byte-identical (`CMP_OK`, artefact only);
+`verify-sdk-package` 1/1 exit 0.
+
+### Deviations (slice 20)
+
+1. **Plug-only migration.** Point, controller and the three storages keep
+   frozen declarations this slice; their seeded behaviour is still honoured
+   by the runtime caps (EC2) but direct capability moves into them clamp at
+   the declaration. Extending the provider is the next slice.
+2. **Per-call limit source differs by path.** The dynamic plug handler limits
+   by the persisted BE `limit` int (or live seed when absent), mirroring
+   `device_from_energy`; upstream connector handlers likewise hold a
+   construction-time `mLimit` persisted per device — equivalent here.
+3. **Artefact cleanup:** hosted-only legs created no export caches/native
+   builds (checked `~/.cache/horizon-e2e/7ec3f5b/fluxnetworks*` absent);
+   deleted bare-local duplicates `/tmp/opencode/flux20-b1.hmod` (199374 B)
+   and `ports/fluxnetworks/target/horizon-mod/fluxnetworks.hmod` (199374 B).
+
+### Changelog for 0.2.20
+
+> The flux plug's energy buffer is now dynamic: it answers through a
+> per-block-entity capability provider reading the live [energy] seed, so a
+> foreign push moves exactly the seeded amount above the tier default
+> (1200000 FE in one cycle under defaultLimit=1200000) and settles at exactly
+> the seeded capacity below it (400000 FE). Point, storage and controller
+> buffers keep their frozen declarations this slice. Proven hosted (run
+> 49584843599, released launcher 0.2.110, ROUTE_DECISION backend=github
+> kind=full). Package 199374 B, sha256
+> e22abe49732da58ba414153033d3e02f016251cbda4e8f67fe29d2eb8515022c,
+> verify-sdk-package 1/1, 109 tests.
+
+Skills: superpowers/using-superpowers, writing-plans, test-driven-development, systematic-debugging, verification-before-completion; BeautifulRust/rust-best-practices
+
+Package: `fluxnetworks.hmod`, **199,374 B**, sha256
+`e22abe49732da58ba414153033d3e02f016251cbda4e8f67fe29d2eb8515022c`.
+
+## Slice 21 — the dynamic provider extended: point, storages and controller (0.2.21)
+
+**Pin:** Horizon `7ec3f5b46c2cd06bff377e8080bffef3e7edff19` + horizon-mixins
+`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`, launcher 0.2.110. **Version 0.2.21**
+(verified unused vs registry main at gate — head record is 0.2.20, appended to
+merged PR #2347; not duplicated). Class `content`, tier `machines`, MIT rank 0.
+
+### Gate first — per type (before any edit)
+
+Evidence: `ports/_shared/evidence/fluxnetworks/dynextend/gate.md`. Verdicts:
+**point, storages and controller all implement** (same route as the plug).
+
+| Type | Upstream cite | Landed before | Pin route |
+|---|---|---|---|
+| point | BE-owned `FluxPointHandler` (`TileFluxPoint.java:22`), connector limit `FluxConnectorHandler.java:22 super(FluxConfig.defaultLimit)`, persisted `mLimit` (`TransferHandler.java:229,236,249,256`); demand is simulated from neighbour rooms, not the point's own handler | frozen declaration (DEFAULT_LIMIT both ways) | identical provider route per BE type (`block_entities.rs:194-204`); demand semantics unchanged by the swap |
+| storages | BE-owned handlers (`TileFluxStorage.java:22,27`, tier ctors `:34,48,62`); capacity live per call (`FluxStorageHandler.java:105-131`) | frozen tier declarations | per-kind provider ×3; capacity = live tier seed, limit = BE `limit` int or tier transfer seed; amount = same BE `energy` int |
+| controller | `FluxControllerHandler.java:37 super(FluxConfig.defaultLimit)`, demand `chargeAllItems(getLimit(), true)` `:53`, sends `min(mBuffer, getLimit())` `:59`; no block capability upstream (`RegistryBlockEntityTypes.java:38-46`) — port declares a demand buffer solely for the cycle (slice-6 deviation) | frozen DEFAULT_LIMIT declaration | capacity = live seeded defaultLimit, limit = BE `limit` int or seed; cycle reads the same BE `energy` int, so demand accounting cannot change |
+
+Stated refactor (plug byte-stability): the plug's slice-20 handler is untouched
+(DC-A/DC-B stay green unmodified); the new types share a generalized
+`DynamicDeviceEnergy{side, block}` driven by the pure
+`live_device_sizes(&EnergyConfig, block) -> Option<(capacity, transfer_seed)>`
+(storages → `tier_sizes`, plug/point/controller → seeded `defaultLimit` pair,
+off-device → `None`).
+
+### What changed
+
+| File | Change |
+|---|---|
+| `src/runtime.rs` | `live_device_sizes` pure rule + test `live_device_sizes_follow_the_seed_per_kind` (point/controller 1200000 pair, basic storage 45000/7000 seeded, herculean defaults, off-device `None`). 109 → **110 tests** |
+| `src/lib.rs` | `DynamicDeviceEnergy` handler (BE `energy` int via data/merge_data, live sizes, persisted-limit-or-seed, lookup decline); DEVICES loop drops the last frozen `block_energy` declarations — point and the three storages answer `block_entity_capability` like the plug; controller registration likewise dynamic. Plug handler byte-stable |
+| `horizon-mod.toml`, `Cargo.toml` | 0.2.20 → **0.2.21**, description names live buffers for point/storage/controller |
+| `tools/e2e.sh` | DX-A/DX-B/DX-C after DC-B: seeded-above point takes the whole 1200000 foreign push exact; tier-seeded (45000) basic storage settles exact under continued foreign pushes; seeded-below (400000) controller settles exact; SELFTEST inverts each settled read naming the observed amount |
+
+Attempts kept: run 49642979776 DX-A failed — receiver gained exactly
+33840000 FE in 47 ticks (720000 FE/t): the receiver gargantuan's own insert
+cap was the bottleneck, not the point (unit 110 passed, DC-A/DC-B green in
+that run). DX-A rewritten as a DC-A mirror onto the point itself.
+
+### In-game proof — Tier G hosted (gh-slice.sh, ROUTE_DECISION backend=github kind=full)
+
+Run **49647138934** @ `845bda7`: ladder ✓ (**110 passed**, clippy/fmt clean),
+released launcher 0.2.110 native-build `EXIT:0`, default **PASS + EXIT:0**,
+inverted SELFTEST **FAIL + EXIT:1** (standing NS1 inversion; DX settled-read
+inversions behind it, same form as DC in slice 20):
+
+```
+DYNAMIC-POINT-ABOVE: with defaultLimit=1200000 seeded above the tier default, the point took the whole seeded 1200000 FE in one foreign push cycle (parsed buffer exact, stable on re-read) — the frozen 800000 declaration would have capped it at 800000 FE
+DYNAMIC-STORAGE-BELOW: with basicCapacity=45000 seeded below the tier default, the basic storage settled at exactly 45000 FE under continued foreign pushes (parsed buffer exact, stable on re-read) — the frozen 2000000 declaration would have filled it toward the point's 800000 FE demand
+DYNAMIC-CONTROLLER-BELOW: with defaultLimit=400000 seeded below the tier default, the controller settled at exactly 400000 FE under continued foreign pushes (parsed buffer exact, stable on re-read) — the frozen 800000 declaration would have filled it to 800000 FE
+```
+
+Parsed reads: point `1200000/1200000 FE ... limit 1200000 FE/t`; basic storage
+`45000/45000 FE ... limit 20000 FE/t`; controller settled `400000 FE` (its
+readout capacity column still prints the frozen 800000 — see Next slice).
+EC2/DC/NC/SI green in the same run. Logs mirrored to
+`evidence/github-actions-probes/fluxnetworks/run-49647138934/` and
+`evidence/fluxnetworks-e2e/e2e-slice21-gh-{launcher,selftest}.log`
+(`check-e2e-logs --strict` 53/53). Root `.hmod` built bare-local ×2
+byte-identical (`CMP_OK` pre-deploy, artefact only); `verify-sdk-package`
+1/1 exit 0. No screenshots: harness has zero screenshot calls and the mirror
+carried no PNGs (parsed-state only).
+
+### Deviations (slice 21)
+
+1. **All five devices are dynamic now** — no frozen `block_energy`
+   declarations remain in the port. The plug handler keeps its slice-20
+   inline derivation (identical values); the generalized handler serves the
+   other four kinds.
+2. **Controller readout capacity lags the handler.** The parsed controller
+   line prints `400000/800000 FE` under seeded defaultLimit=400000: the
+   dynamic handler's capacity is the live seed (the buffer settles there),
+   but the readout's capacity column still derives from the frozen default.
+   Readout-only inconsistency, recorded as the next slice.
+3. **Artefact cleanup:** hosted-only legs created no export caches/native
+   builds (checked `~/.cache/horizon-e2e/7ec3f5b/fluxnetworks*` absent);
+   deleted bare-local duplicate `/tmp/opencode/flux21-b1.hmod` (200271 B)
+   and `ports/fluxnetworks/target/horizon-mod/fluxnetworks.hmod` (200271 B
+   duplicate; root copy kept).
+
+### Changelog for 0.2.21
+
+> The dynamic energy buffer now covers every device: the flux point, the
+> three storages and the controller answer through per-block-entity
+> capability providers reading the live [energy] seed, like the plug since
+> 0.2.20 — a seeded-above point takes the whole 1200000 FE push exact, a
+> tier-seeded basic storage settles at exactly its seeded 45000 FE capacity,
+> and a seeded-below controller settles at exactly 400000 FE. Proven hosted
+> (run 49647138934, released launcher 0.2.110, ROUTE_DECISION
+> backend=github kind=full). Package 200271 B, sha256
+> f1c932132a667a7517a139a362c45cec29e2b8ffe55f2a7837f4bae1a3bac95d,
+> verify-sdk-package 1/1, 110 tests.
+
+Skills: superpowers/using-superpowers, writing-plans, test-driven-development, systematic-debugging, verification-before-completion; BeautifulRust/rust-best-practices
+
+Package: `fluxnetworks.hmod`, **200,271 B**, sha256
+`f1c932132a667a7517a139a362c45cec29e2b8ffe55f2a7837f4bae1a3bac95d`.
+
+## Slice 22 — the controller readout capacity is the live handler capacity (0.2.22)
+
+**Pin:** Horizon `7ec3f5b46c2cd06bff377e8080bffef3e7edff19` + horizon-mixins
+`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`, launcher 0.2.110. **Version 0.2.22**
+(verified unused vs registry main at gate — head record is 0.2.21, ours on
+main, Update route; not duplicated). Class `content`, tier `machines`,
+MIT rank 0. No publishing in this slice.
+
+### Gate first (slice-21 Next slice row, per-site verdicts, before any edit)
+
+Evidence: `ports/_shared/evidence/fluxnetworks/topupslice/gate.md` (tail row
+quoted verbatim there; licence-gate exit 0, dispatch-gate exit 0 OURS,
+manifest already at 7ec3f5b so no recut, author repo
+`AdLf0208/flux_networks`, registry head 0.2.21). Per-site cites: handler
+live via `live_device_sizes` (`DynamicDeviceEnergy::live`, lib.rs:709);
+`device_from_energy` already live but unreachable for the controller
+(`device_kind` returns None for it). Four lagging sites, all fixed through
+one helper: `controller_status_line` hardcoded `DEFAULT_LIMIT` column,
+`readout` buffer clamp, `controller_at` cycle capacity (cycle DOES read
+it: `Device::clamp`/`request`), `block_drops` carry-energy clamp.
+
+### What changed
+
+| File | Change |
+|---|---|
+| `src/lib.rs` | `live_controller_capacity(&EnergyConfig)` sharing `live_device_sizes` with the handler; `controller_status_line` takes the capacity; `readout` clamps buffer to it; `controller_at` cycle capacity derives from it; `block_drops` carry clamp derives from it — new test `a_seeded_controller_reads_its_live_capacity` (400000 below, 1200000 above, default) |
+| `horizon-mod.toml`, `Cargo.toml` | 0.2.21 → **0.2.22**, description names the live readout capacity |
+| `tools/e2e.sh` | CR-ABOVE after DX-A (fresh joined controller under the still-loaded 1200000 seed: parsed capacity+limit exact) and the capacity assert on DX-C's settled line (400000); SELFTEST inverts each parsed capacity naming the observed value; PASS summary clause added |
+
+### TDD and ladder (hosted via gh-slice.sh, ROUTE_DECISION backend=github kind=full in every run below; Circle dispatch 403-recorded at gate, GitHub backend used on the prepared branch)
+
+- RED run **49695436800**: unit `EXIT:101` (`E0425 live_controller_capacity`,
+  `E0061` status-line arity; `topupslice/red-unit.log`). An earlier RED
+  attempt, 49688533719, died at fmt first (`FMT EXIT:1`, slice-19 precedent),
+  kept as evidence.
+- GREEN attempt **49698162559**: e2e PASS + SELFTEST EXIT:1 with both CR
+  legs green, but fmt `EXIT:1` on the carry-clamp line wrap — fixed verbatim
+  from the diff, rerun below.
+- Final run **49700917910** @ `ff66b245`: success — unit **111 passed**
+  (was 110), clippy `-D warnings` EXIT:0, fmt EXIT:0, released launcher
+  0.2.110 native-build `EXIT:0`, default e2e **PASS + EXIT:0**, inverted
+  SELFTEST **FAIL + EXIT:1** (standing NS1 inversion; CR capacity inversions
+  behind it). Verbatim:
+
+  ```
+    controller under the seeded-above config: Flux Controller at 59,100,30: 0/1200000 FE (network 10, limit 1200000 FE/t, priority 0, wants 0, t=3185)
+  CONTROLLER-READOUT-ABOVE: with defaultLimit=1200000 still loaded, a fresh joined controller parsed capacity 1200000 FE and limit 1200000 FE/t exact — the frozen 800000 column would have printed 800000
+    CONTROLLER-READOUT-BELOW: the same settled controller line parses capacity 400000 FE exact under the seeded-below config
+  ```
+
+  EC2/DC/DX/NC/SI legs green in the same run. Logs mirrored to
+  `evidence/github-actions-probes/fluxnetworks/run-49700917910/` and copied
+  to `evidence/fluxnetworks-e2e/e2e-topup-gh-{launcher,selftest}.log`.
+  Root `.hmod` built bare-local ×2 byte-identical (`CMP_OK`, 200743 B,
+  sha256 below, artefact only); `check` EXIT:0, `fits` `7ec3f5b made for`
+  EXIT:0, `verify-sdk-package` 1/1 EXIT:0 (`topupslice/package.log`). No
+  screenshots: harness has zero screenshot calls and the mirror carried no
+  PNGs (parsed-state only, no visual claim).
+
+### Coverage (slice-21 deviation 2, resolved)
+
+| Family | State | Where |
+|---|---|---|
+| controller readout capacity, seeded below (400000) | **tested** | DX-C settled line parsed capacity 400000 exact (was 800000) |
+| controller readout capacity, seeded above (1200000) | **tested** | CR-ABOVE fresh joined controller parsed `0/1200000 FE ... limit 1200000` exact |
+| controller cycle capacity follows the seed | **same derivation, green in run** | `controller_at` now derives via `live_controller_capacity`; WC/WS/WP legs at default and DX-C settle green unchanged |
+| controller carry energy clamp above the default | **unit derivation + code path** | `block_drops` clamp now `live_controller_capacity`; CB1/BK legs green at default in same run (no seeded-above break leg) |
+| curios slots | `blocked(no-curio-surface)` re-gate next | unchanged row; see Next slice |
+
+### Deviations (slice 22)
+
+1. **The cycle capacity moved with the readout.** The gate asked to confirm
+   no cycle accounting reads the readout capacity; it does not read the
+   printed line, but `controller_at` fed the cycle the same frozen constant
+   (clamping limit/buffer to 800000 in `Device::clamp`). Aligning it means a
+   seeded-below controller's cycle limit now clamps to the seed (400000),
+   exactly as plug/point already do via `device_from_energy`; seeded-above
+   demand is no longer truncated at 800000 in cycle accounting either.
+2. **Artefact cleanup:** hosted legs created no local export caches or
+   native builds; deleted bare-local duplicates `/tmp/opencode/flux-topup-b1.hmod`
+   (200743 B) and `ports/fluxnetworks/target/horizon-mod/fluxnetworks.hmod`
+   (200743 B duplicate of the delivered root file). No `*.per-port` trees.
+
+### Changelog for 0.2.22
+
+> The flux controller readout now prints its live seeded buffer capacity,
+> like its dynamic handler: under defaultLimit=400000 the parsed line reads
+> capacity 400000 exact (not the frozen 800000), and under
+> defaultLimit=1200000 a fresh joined controller reads 0/1200000 FE with
+> limit 1200000 FE/t exact. The cycle member and the break-carry clamp read
+> the same live derivation. Proven hosted (run 49700917910, released
+> launcher 0.2.110, ROUTE_DECISION backend=github kind=full). Package
+> 200743 B, sha256
+> baffd9608d7f19edc31d55d2a06b3c7c2e42593c490dd1c47d03d33100d90240,
+> verify-sdk-package 1/1, 111 tests.
+
+Skills: superpowers/using-superpowers, writing-plans, test-driven-development, verification-before-completion; BeautifulRust/rust-best-practices
+
+Package: `fluxnetworks.hmod`, **200,743 B**, sha256
+`baffd9608d7f19edc31d55d2a06b3c7c2e42593c490dd1c47d03d33100d90240`.
+
+## Slice 23 — curios re-gate at 7ec3f5b: audit-close, still blocked (evidence-only, still 0.2.22)
+
+**Pin:** Horizon `7ec3f5b46c2cd06bff377e8080bffef3e7edff19` + horizon-mixins
+`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`, launcher 0.2.110.
+**Version unchanged: 0.2.22** (200,743 B, sha256
+`baffd9608d7f19edc31d55d2a06b3c7c2e42593c490dd1c47d03d33100d90240`).
+Class `content`, tier `machines`, licence MIT rank 0, unchanged.
+No publishing in this slice (0.2.22 is on retained PR #2472; no behaviour
+change to publish — evidence-only ruling).
+
+### Gate first (upstream + pin surfaces per part, before any edit)
+
+Evidence: `ports/_shared/evidence/fluxnetworks/curios/gate.md` (+ `gate1.log`:
+licence exit 0, dispatch exit 0 OURS, manifest/package re-measured 0.2.22 /
+baffd960…, PR #2472 OPEN, main head 0.2.21, test branch @ `ff66b245`).
+
+- **Upstream** (`SonarSonic/Flux-Networks` 1.21 @ `ea8b6e0`, shallow clone
+  read this slice, deleted after the gate; jar
+  `FluxNetworks-1.21.1-8.0.0.jar` carries `CuriosIntegration{,$FlatIterator}.class`
+  and no curios data/tags — flux makes no item equippable itself):
+  `WirelessType` CURIOS is ordinal 5 / bit 32; `FluxControllerHandler.java:164-166`
+  adds the curios handler only when the bit is on **and**
+  `FluxNetworks.isCuriosLoaded()`; `CuriosIntegration.java:25-38` flat-iterates
+  **every** curios slot type's stacks via `CuriosApi.getCuriosInventory(player)`;
+  `chargeItems` sends into non-empty stacks answering the item-energy
+  capability. No distance rule.
+- **Pin census — `blocked(no-curio-surface)`, precise form:** `PlaceProvider`
+  (sdk `horizon-mod-vocab/src/block/item_place.rs:282-300`) answers only
+  `stack/insert/extract(host, key)` and the key's meaning is provider-private
+  (`:102-105`); there is no enumeration or listing method
+  (`ItemsCapabilityProviders::place_provider(name)` is an exact-name hidden
+  binding lookup). No curios provider is registered at this pin: the ledger's
+  curios row is `library/not-needed` (planned accessory slots), the pin client
+  registers only a test `backpack_fixture:back` provider
+  (`native_menu_places.rs:640`), and no campaign port registers one.
+- **`mod_slot_changed`/`mod_slot_will_change` — present, wrong direction:**
+  fired by the slot-owning mod on its own writes ("the game does not know
+  these slots", hooks docs); carrying holder/slot-string/index/stacks but no
+  provider name or place key, and nothing fires them in a one-mod game. A
+  notice is not a census.
+- **Transfer to a located stack — expressible in isolation, unreachable:**
+  `ItemPlace::Mod { provider, key }` + `ITEM_ENERGY` + generic `move_energy`
+  (the slice-6/7 route) would work if provider+key were known; (1) is what
+  blocks it. `NamedSlotGroup` (`curios:ring` examples) is storage-only:
+  evaluators "only match vanilla group names today".
+- Registering flux's own pseudo-curios provider was rejected at gate:
+  upstream gates the branch on Curios being loaded, so inventing slots in a
+  one-mod game would charge where upstream charges nothing.
+
+### What changed
+
+Nothing in the product: no source, content or manifest edit, so no bump and
+no rebuild (package sha above re-measured at gate and again at close). This
+section and the gate evidence are the deliverable; `notes.md` is not packed,
+so the delivered bytes are unchanged. Standing hosted proof on the identical
+bytes: run **49700917910** @ `ff66b245` (test branch head re-read at gate) —
+111 tests, clippy/fmt/native-build EXIT:0, e2e PASS EXIT:0, SELFTEST
+EXIT:1, WC/WS/WP/CR legs green in that run. No new hosted run: there are no
+new bytes to prove, and re-running identical bytes would only re-spend the
+same verdict.
+
+### Coverage (curios row, re-dated)
+
+| Family | State | Where |
+|---|---|---|
+| curios census (enumerate player's curios stacks) | `blocked(no-curio-surface)` at 7ec3f5b | gate: PlaceProvider has no enumeration (private-key stack/insert/extract only); no curios provider registered at pin |
+| mod_slot_changed notices as a census substitute | not a census | gate: owner-fired notices, no provider/key, nothing fires them one-mod |
+| charge a located curios stack | expressible, unreachable | gate: ItemPlace::Mod + ITEM_ENERGY route exists; blocked by the census row above |
+| all other wireless classes | **tested, unchanged** | standing run 49700917910 (WC/WS/WP/CR green) |
+
+### Deviations
+
+1. **Evidence-only slice.** No behaviour changed against 0.2.22, so no bump
+   and no publishing; the row stays blocked with a precise symbol instead of
+   the slice-7 "only example strings" note — the surface grew (PlaceProvider,
+   ItemPlace::Mod, mod-slot hooks) but the census half flux needs did not.
+2. Artefact cleanup: nothing created (gate greps + clone deleted above);
+   no local export caches, no `*.per-port`, no screenshot PNGs this slice.
+
+Skills: superpowers/using-superpowers, test-driven-development, verification-before-completion; BeautifulRust/none (no Rust change)
+
+Package: `fluxnetworks.hmod`, **200,743 B**, sha256
+`baffd9608d7f19edc31d55d2a06b3c7c2e42593c490dd1c47d03d33100d90240`
+(unchanged 0.2.22; audit-close slice, nothing to publish).
+
+## Slice 24 — plug and point waterlog on placement into water (0.2.23)
+
+**Pin:** Horizon `7ec3f5b46c2cd06bff377e8080bffef3e7edff19` + horizon-mixins
+`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`, launcher 0.2.110. **Version 0.2.23**
+(verified unused vs registry main at gate — head 0.2.21 there, 0.2.22 on
+retained PR #2472; this bump appends via the Update route). Class `content`,
+tier `machines`, MIT rank 0. No publishing in this slice.
+
+### Gate first (upstream set + pin surfaces per part, before any edit)
+
+Evidence: `ports/_shared/evidence/fluxnetworks/waterlog/gate.md` (+ `gate1.log`:
+licence/dispatch exit 0, manifest/package re-measured 0.2.22/baffd960…, PR
+#2472 OPEN). Upstream (`@ea8b6e0`, clone deleted after gate): only
+`FluxPlugBlock`/`FluxPointBlock` extend `FluxConnectorBlock`
+(`SimpleWaterloggedBlock`, `WATERLOGGED` default false,
+`getStateForPlacement` reads the fluid at the clicked pos,
+`getFluidState` answers water, `updateShape` schedules the water tick);
+storages, controller and flux block do not. Jar blockstates carry no
+waterlogged model variant. Pin parts, all present: declaration property
+(engine marks fluid states from the property for skylight/content,
+`mod_content.rs:1603-1606`); placement via the `state_for_placement` hook
+(`BlockPart`, answered only for own blocks, fluid copied in the event);
+water key cached from `Registrar::fluid_key` at register (mekanism washer
+precedent — `LevelHost` cannot name a fluid).
+
+### What changed
+
+| File | Change |
+|---|---|
+| `src/runtime.rs` | `placement_waterlogged(kind, in_water)` (plug/point only) + test `only_connectors_waterlog_on_placement` (RED first, below) |
+| `src/lib.rs` | `WATER_KEY` cached at register; `DevicePart::state_for_placement` answers `waterlogged=true` for plug/point placed into water, leaves everything else to vanilla |
+| `data/fluxnetworks/horizon/block/flux_{plug,point}.json` + `tools/carry_content.py` | `waterlogged` boolean in connector `state_properties` + `default_state` false (generator and shipped files; carry `--check` back to the 7 known loot DIFFs after the generator run reverted them — re-fixed to the 26.3 shape, recorded in-session) |
+| `tools/e2e.sh` | WL legs after DX-C: `full_state`/`prop_of`/`wl_place` helpers; wet plug, dry plug, storage-in-water differential, break cell readback; SELFTEST inverts the parsed wet read |
+| `horizon-mod.toml`, `Cargo.toml` | 0.2.22 → **0.2.23**, description names waterlogged placement |
+
+### TDD and ladder (hosted, ROUTE_DECISION backend=github kind=full)
+
+RED run **49706034883**: unit `EXIT:101` (`E0425 placement_waterlogged`;
+`waterlog/red-unit.log`). GREEN attempts kept: **49709242312** failed only
+the WL dry leg (player teleported into the wet plug's cell — harness
+geometry, wet leg already green with the exact upstream state string);
+**49713638799** failed only break-restores-water (the deviation below).
+Final run **49715875792** @ `839d722e`: success — unit **112 passed** (was
+111), clippy/fmt/native-build (released 0.2.110) `EXIT:0`, e2e **PASS +
+EXIT:0**, SELFTEST **FAIL + EXIT:1** (standing NS1 inversion; WL inversion
+behind it). Verbatim:
+
+```
+  wet plug state: fluxnetworks:flux_plug[down=false,east=false,north=false,south=false,up=false,waterlogged=true,west=false]
+  dry plug state: fluxnetworks:flux_plug[down=false,east=false,north=false,south=false,up=false,waterlogged=false,west=false]
+  storage in water state: fluxnetworks:basic_flux_storage
+WATERLOGGED-PLACEMENT: a plug player-placed into a water cell parsed waterlogged=true (full state read back), the same plug placed dry parsed waterlogged=false, and a basic storage player-placed into water carried no waterlogged property at all (parsed states)
+  cell after breaking the wet plug: minecraft:air
+```
+
+Logs mirrored to `evidence/github-actions-probes/fluxnetworks/run-49715875792/`,
+copies in `evidence/fluxnetworks-e2e/e2e-waterlog-gh-{launcher,selftest}.log`.
+Root `.hmod` built bare-local ×2 byte-identical (`CMP_OK`): **202,176 B**,
+sha256 below; `check`/`fits` (`7ec3f5b made for`) EXIT:0,
+`verify-sdk-package` 1/1 (`waterlog/package.log`). No screenshots (harness
+has none; parsed-state only). A GitHub secondary-rate-limit (403) delayed
+the first GREEN dispatch ~30 minutes of sparse backoff (branch verified by
+`git ls-remote`, dispatch then succeeded) — recorded, not a run failure.
+
+### Coverage (slice-1 gap 6, placement half)
+
+| Family | State | Where |
+|---|---|---|
+| plug placed into water starts waterlogged | **tested** | WL wet leg: parsed `waterlogged=true` full state |
+| plug placed dry starts dry | **tested** | WL dry leg: parsed `waterlogged=false` |
+| storage/controller not waterloggable | **tested** (storage) | WL: basic storage in water carries no waterlogged property |
+| placement rule (connectors only) | **unit-tested** | `only_connectors_waterlog_on_placement` (112 tests) |
+| break leaves water / bucket drain / water rendering inside | `blocked(facts-fluid-flag)` | deviation below; break leg reads air |
+
+### Deviations
+
+1. **Fluid behaviours beyond placement are blocked at the pin.**
+   Breaking the wet plug leaves `minecraft:air` where upstream leaves water
+   (measured, WL break leg). Root cause cited at gate: a mod block's facts
+   row is cloned from its template (`mod_content.rs` `states()`), and the
+   `has_fluid` the content loader computes from the `waterlogged=true`
+   property feeds only skylight (`:1871-1872`), never `facts.fluid` — so
+   `fluid_at` reads empty, destroy replacement is air
+   (`level/update.rs` `destroy_block` → `legacy_block`), bucket pickup
+   additionally needs the `SimpleWaterlogged` template-class interface
+   (`fluids.rs` `plan_pickup_block`), and no water renders inside the
+   block. Switching plug/point to a SimpleWaterlogged template was
+   rejected at gate: it drags that template's class behaviours and extra
+   state properties (facing/open/…) along. The placement state — the
+   brief's required proof and upstream's `getStateForPlacement` rule — is
+   exact; the rest is `blocked(facts-fluid-flag)` until the content loader
+   derives facts fluid from declared properties.
+2. **Flowing water**: placement accepts the `minecraft:water` key at any
+   amount (engine reports flowing under the water key); upstream compares
+   fluid type. Only a source-water cell is asserted in game.
+3. Artefact cleanup: hosted-only legs created no export caches/native
+   builds; deleted bare-local duplicates `/tmp/opencode/flux-water-b1.hmod`
+   (202176 B) and `ports/fluxnetworks/target/horizon-mod/fluxnetworks.hmod`
+   (202176 B duplicate; root copy kept). No `*.per-port` trees.
+
+### Changelog for 0.2.23
+
+> A flux plug or point placed into water now starts waterlogged, as
+> upstream's FluxConnectorBlock.getStateForPlacement sets it: the parsed
+> state reads waterlogged=true in a water cell and false dry, while
+> storages (not connectors upstream) carry no such property. Proven hosted
+> (run 49715875792, released launcher 0.2.110). Breaking a waterlogged
+> connector still leaves air instead of water at this pin (the engine
+> derives a mod block's fluid state from its template facts row; recorded
+> blocked(facts-fluid-flag)). Package 202176 B, sha256
+> f027c64ada7e687ac6b7a2337e7b1adb2814539b36b3b5aa4af0678dfbdbcd5f,
+> verify-sdk-package 1/1, 112 tests.
+
+Skills: superpowers/using-superpowers, test-driven-development, verification-before-completion; BeautifulRust/rust-best-practices
+
+Package: `fluxnetworks.hmod`, **202,176 B**, sha256
+`f027c64ada7e687ac6b7a2337e7b1adb2814539b36b3b5aa4af0678dfbdbcd5f`.
+
+## Slice 25 — connection booleans recompute on neighbour change (0.2.24)
+
+**Pin:** Horizon `7ec3f5b46c2cd06bff377e8080bffef3e7edff19` + horizon-mixins
+`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`, launcher 0.2.110. **Version 0.2.24**
+(verified unused at gate: main head 0.2.22 after PR #2472 merged, 0.2.23 on
+retained PR #2496; orchestrator appends). Class `content`, tier `machines`,
+MIT rank 0. No publishing in this slice.
+
+### Gate first (upstream rule + pin surfaces per part, before any edit)
+
+Evidence: `ports/_shared/evidence/fluxnetworks/connections/gate.md` (+
+`gate1.log`: licence/dispatch exit 0, package re-measured 0.2.23/f027c64a…).
+Upstream (`@ea8b6e0`, clone deleted after gate): `SIDES_CONNECTED` in
+`get3DDataValue` order; connected iff neighbour BE exists, is not removed,
+is not an `IFluxDevice`, is not blacklisted, and answers the energy
+capability through the opposite side (`EnergyUtils.getConnector`);
+recomputed on first tick and on neighbour/block-entity changes; written
+back only when the mask moves. Pin parts: the `neighbor_changed` hook
+exists on `BlockPart` but its `LevelTicksHost` can neither read
+capabilities nor write state — so it queues dirty `(dimension-name, pos)`
+and the existing `ServerHost` level pass recomputes (bibliocraft/
+createaddition queue precedent); first-seen connectors always recompute
+(upstream `onFirstTick` equivalent, covering placement and reload);
+writeback via canonical state string (preserves `waterlogged`).
+
+### What changed
+
+| File | Change |
+|---|---|
+| `src/runtime.rs` | `SIDE_PROPERTIES` (3D order), `side_connected(capability, blacklisted, same_network_device)`, `connection_mask` + test `connection_sides_follow_the_connector_rule` (RED first, below) |
+| `src/lib.rs` | `DevicePart::neighbor_changed` queues dirty; level pass drains dirty/first-seen connectors and `refresh_connections` rewrites the six booleans only on mask change (`CLIENTS` flag); network assignment queues self+neighbours (membership changes fire no neighbour event); sets cleared at `world_lifecycle` and pruned to live connectors per pass |
+| `tools/e2e.sh` | CN legs after WL: `cn_poll` helper; alone/foreign/same-network/unlinked/broken neighbour sequence on one plug, west+down false throughout; SELFTEST inverts the final parsed east |
+| `horizon-mod.toml`, `Cargo.toml` | 0.2.23 → **0.2.24**, description names connection arms |
+
+### TDD and ladder (hosted, ROUTE_DECISION backend=github kind=full)
+
+RED run **49721381760**: unit `EXIT:101` (`E0425 SIDE_PROPERTIES/side_connected`;
+`connections/red-unit.log`). Attempts kept: **49723935053** compile errors
+(HashSet non-const static, `LevelKey`≠`DimensionKey`, `ServerHost` lacks
+state-property accessors — fixed via LazyLock sets keyed by dimension name
+and state-string rewrite); **49725125228** clippy `type_complexity` +
+CN-same-network stale (membership write fires no neighbour event — fixed
+by queueing on assignment, clippy by a type alias); **49728642609** CN
+unlink step (`join_network -1` helper reads `none` ≠ `-1` — harness fix,
+raw command). Final run **49730738095** @ `a3b11ac2` (then the unlink fix):
+success — unit **113 passed** (was 112), clippy/fmt/native-build (released
+0.2.110) `EXIT:0`, e2e **PASS + EXIT:0**, SELFTEST **FAIL + EXIT:1**
+(standing NS1 inversion; CN inversion behind it). Verbatim:
+
+```
+  alone: fluxnetworks:flux_plug[down=false,east=false,north=false,south=false,up=false,waterlogged=false,west=false]
+  foreign neighbour: fluxnetworks:flux_plug[down=false,east=true,north=false,south=false,up=false,waterlogged=false,west=false]
+  same network: fluxnetworks:flux_plug[down=false,east=false,north=false,south=false,up=false,waterlogged=false,west=false]
+  neighbour broken: fluxnetworks:flux_plug[down=false,east=false,north=false,south=false,up=false,waterlogged=false,west=false]
+CONNECTIONS: a joined plug parsed east=false alone, east=true once a foreign (unlinked) herculean storage stood east, east=false again when that storage joined the plug's own network 91, east=true when unlinked, and east=false after the neighbour was broken (all full-state parsed, west/down false throughout)
+```
+
+WL waterlogged legs green in the same run. Logs mirrored to
+`evidence/github-actions-probes/fluxnetworks/run-49730738095/`, copies in
+`evidence/fluxnetworks-e2e/e2e-connections-gh-{launcher,selftest}.log`.
+Root `.hmod` built bare-local ×2 byte-identical (`CMP_OK`): **205,127 B**,
+sha256 below; `check`/`fits` (`7ec3f5b made for`) EXIT:0,
+`verify-sdk-package` 1/1 (`connections/package.log`). No screenshots
+(harness has none; parsed-state only, no visual claim).
+
+### Coverage (slice-1 gap 5, boolean half)
+
+| Family | State | Where |
+|---|---|---|
+| connected side arms (foreign energy neighbour) | **tested** | CN foreign + unlinked legs: east=true parsed |
+| no arm toward air / stone floor / own-network device | **tested** | CN alone, west/down false, same-network leg |
+| neighbour break disarms | **tested** | CN broken leg: east=false parsed after setblock air |
+| membership change recomputes | **tested** | CN join-to-91 and unlink legs |
+| connection rule (capability/blacklist/same-network) | **unit-tested** | `connection_sides_follow_the_connector_rule` (113 tests) |
+| collision/outline arms from booleans | **not ported** | upstream `getShape` reads the booleans; this port keeps the static centre box (slice-1 deviation stands) — next slice |
+
+### Deviations
+
+1. **Other-network devices arm; upstream's never do.** Upstream's
+   `getConnector` returns null for *every* `IFluxDevice`, so a plug beside
+   any flux device shows no arm. This port's slice-1 rule treats a device
+   of another network as an outside energy block, and the boolean follows
+   the port's own transfer scan for consistency (arm ⇔ this port would
+   pull/push through that face). Same-network devices disarm in both.
+2. **Recompute timing.** Upstream recomputes in `neighborChanged` itself;
+   here the hook only queues and the next level pass (same tick, queued
+   devices tick before `level_tick_post`) rewrites. Observable state is
+   identical outside that sub-tick window; first-seen recompute covers
+   placement/reload where no neighbour event fires.
+3. Artefact cleanup: hosted-only legs created no export caches/native
+   builds; deleted bare-local duplicates `/tmp/opencode/flux-conn-b1.hmod`
+   (205127 B) and `ports/fluxnetworks/target/horizon-mod/fluxnetworks.hmod`
+   (205127 B duplicate; root copy kept). No `*.per-port` trees.
+
+### Changelog for 0.2.24
+
+> A flux plug or point now arms toward neighbours that answer its energy
+> side: the six connection booleans recompute when a neighbour is placed,
+> broken or reassigned to another network, parsed exact in game (east=true
+> toward a foreign storage, false toward air, the stone floor, its own
+> network, and after the neighbour breaks). Proven hosted (run
+> 49730738095, released launcher 0.2.110). Collision shapes stay the static
+> centre box. Package 205127 B, sha256
+> b13a11a8910a425981c5d925207a9af1c8890c7ee743da222197f40f7198e1ee,
+> verify-sdk-package 1/1, 113 tests.
+
+Skills: superpowers/using-superpowers, test-driven-development, verification-before-completion; BeautifulRust/rust-best-practices
+
+Package: `fluxnetworks.hmod`, **205,127 B**, sha256
+`b13a11a8910a425981c5d925207a9af1c8890c7ee743da222197f40f7198e1ee`.
+
+## Slice 26 — collision/outline arms keyed by the connection booleans (0.2.25)
+
+**Pin:** Horizon `7ec3f5b46c2cd06bff377e8080bffef3e7edff19` + horizon-mixins
+`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`, launcher 0.2.110. **Version 0.2.25**
+(verified unused at gate: main head 0.2.23 after PR #2496 merged, 0.2.24 the
+port's unpublished head; orchestrator appends). Class `content`, tier
+`machines`, MIT rank 0. No publishing in this slice.
+
+### Gate first (upstream rule + pin surfaces per part, before any edit)
+
+Evidence: `ports/_shared/evidence/fluxnetworks/arms/gate.md` (+ `gate1.log`:
+licence MIT exit 0, dispatch OURS exit 0, manifest re-measured 0.2.24 /
+`b13a11a8…` 205,127 B, PR #2496 MERGED with main head 0.2.23). The connections
+report's next-slice line, verbatim
+(`var/migration/slice-fluxnetworks-connections.md`):
+
+> Connection shape arms (FluxShapes per-face boxes keyed by booleans; gate
+> declaration shape-by-combo support; offscreen screenshot read-open vs parsed
+> east + collision probe). Full text notes.md ## Next slice.
+
+and Slice 25's deviation 1, verbatim:
+
+> **Other-network devices arm; upstream's never do.** Upstream's
+> `getConnector` returns null for *every* `IFluxDevice`, so a plug beside
+> any flux device shows no arm. This port's slice-1 rule treats a device
+> of another network as an outside energy block, and the boolean follows
+> the port's own transfer scan for consistency (arm ⇔ this port would
+> pull/push through that face). Same-network devices disarm in both.
+
+Upstream (`@ea8b6e0`, clone deleted after the gate): `FluxPlugBlock.getShape`
+(the point is identical) is the centre voxel OR, per connected side,
+`FluxShapes.CONNECTORS_ROTATED_VOXELS[dir3D]`; `FluxShapes` rotates one DOWN
+base per direction; the single `getShape` serves **outline and collision**.
+Pin surfaces per part, measured PRESENT at 7ec3f5b: `BlockShapes` with an
+ordered `properties` tuple (`content_declarations.rs:94-100`), both `shapes`
+and `collision_shapes` channels (`:208-210`), the item-drop collision probe
+(bibliocraft precedent) and the offscreen screenshot export
+(`template-pipeline.yml:488-548`). The engine resolves a state's tuple in the
+**declared** order (`mod_content.rs:655`, `horizon-mod-package/src/content.rs:274-304`),
+so the block's alphabetical `state_properties` order does not matter. Verdict:
+implement centre+arms in both channels for plug and point.
+
+### What changed
+
+| File | Change |
+|---|---|
+| `src/runtime.rs` | `arm_boxes(side)` (cable + plate per side, DOWN base rotated) + test `connection_arms_match_flux_shapes` |
+| `tools/carry_content.py` | `connector_shape_table(centre)` generates the 64-tuple table for all six booleans (centre plus each connected side's two boxes), emitted as both `shapes` and `collision_shapes` |
+| `data/fluxnetworks/horizon/block/flux_plug.json`, `flux_point.json` | regenerated: `shapes` + 64-tuple `collision_shapes` (0.2.24 had the static centre only) |
+| `tools/e2e.sh` | AR leg rewritten: a foreign flux plug east (partial shape), a stone dropped from y=101.0 above every box, armed rest asserted at the east plate top 100.6875, disarmed face at the floor 100.0 |
+| `horizon-mod.toml`, `Cargo.toml` | 0.2.24 -> **0.2.25** |
+
+### TDD, and the AR probe diagnosis
+
+RED hosted **49734437213**: unit `EXIT:101` (`E0425 cannot find function
+arm_boxes`, `arms/red-unit.log`). Then arm_boxes + the generator: ladder **114
+passed** (was 113; hosted 49737463366), whose e2e failed the AR leg
+(`stone over the east arm rests at "none"`). The cause was investigated in the
+pin's engine, not guessed:
+
+- The 0.2.24-era probe summoned the stone at y=100.3, **inside** the union of
+  the arm's cable+plate boxes and the full-cube storage east of it (an item
+  box is 0.25 wide). `ItemEntity::inside_block` (`entities/item_no_physics.rs:13`)
+  then turns physics off every tick, and the escape push
+  (`Entity.moveTowardsClosestSpace`, `entities.rs:691,1554`) oscillates against
+  the storage's 0.025 face sliver, so the item falls **through** the world;
+  `ctl entities RADIUS` filters by 3D distance from the player
+  (`game/runtime/agent/mod.rs:777`), so the probe read none.
+- Even dropped from above, a 0.25-wide item can never rest on the **cable** top
+  (100.5625): over the east arm its footprint always overlaps the centre box
+  (top 100.75) or the plate (top 100.6875) — the cable's 5/16 ledge is narrower
+  than the item. The reachable arm-only surface is the **plate top 100.6875**.
+
+Fix, harness only (the shape table was verified correct against `arm_boxes`):
+the probe's east neighbour is a foreign flux plug (partial shape), the stone
+drops from y=101.0 (above every box), the armed band is 100.65..100.72, jq
+prints raw (`-r`), and the diagnostic item list goes to stderr. Intermediate
+attempt **49768500522** failed because that echo was captured into `ar_y` by
+the command substitution (kept in the record, not hidden).
+
+### Hosted proof (gh-slice, ROUTE_DECISION backend=github kind=full)
+
+Final green **49771428945** on `test/github-actions-fluxnetworks` @ `a0e0325`:
+ladder `EXIT:0` (unit **114 passed**, clippy/fmt/native-build released 0.2.110
+`EXIT:0`), e2e **PASS + EXIT:0**, SELFTEST **FAIL + EXIT:1**
+(`SELFTEST inverted-networkscap-first`). Verbatim:
+
+```
+  items near the arm (east=true): {"tracked":{"items":12,"mobs":58,"orbs":0},"items":[...,{"pos":[65.9,100.6875,34.5],"item":"minecraft:stone"},...]}
+  stone over the east arm rests at y=100.6875 (east plate top 100.6875; centre top 100.75 and cable top 100.5625 cannot be the rest surface over the arm strip, floor 100.0)
+  items near the arm (east=false): {"tracked":{"items":12,"mobs":57,"orbs":0},"items":[{"pos":[65.9,100.0,34.5],"item":"minecraft:stone"},...]}
+  stone over the disarmed east face rests at y=100.0 (floor 100.0)
+ARMS: a stone dropped over the plug's east arm strip rested at y=100.6875 on the east plate top (band 100.65..100.72, parsed entity position) with east=true, and fell to the floor at y=100.0 (<100.30) once the neighbour broke and east parsed false; offscreen screenshot captured in the same run
+```
+
+Logs mirrored to
+`evidence/github-actions-probes/fluxnetworks/run-49771428945/`; the SELFTEST
+leg's `EXIT:1` is in `e2e-selftest.log`.
+
+Screenshots: `arms.png` was exported by the three runs and mirrored
+(`shots-<runid>/`, sha256 `a1b00710…`, `707f26af…`, `782549b8…`), then deleted
+locally after hashing. No visual verdict is claimed in this session (no image
+perception); the parsed entity positions are the evidence. The carried
+multipart blockstate already maps `flux_connection` onto the same six
+booleans, so the rendered arm follows the state without code.
+
+### Coverage (slice-1 gap 5, shapes half)
+
+| Family | State | Where |
+|---|---|---|
+| collision/outline arms from the booleans | **tested** | AR armed: parsed item at [65.9,100.6875,34.5] = east plate top; disarmed: [65.9,100.0,34.5] floor |
+| 64-tuple shape table per state | **unit-tested, all tuples consumed** | `connection_arms_match_flux_shapes` (114 tests); the engine's used-set check rejects an unknown tuple |
+| centre box | **tested** | CN legs (west/down false) |
+| arm model rendering | **carried, not visually verified** | multipart `flux_connection` keyed on the same booleans; frame hashed, not read |
+
+### Deviations
+
+1. The probe proves the **plate** top, not the cable top: a 0.25-wide item over the arm strip cannot avoid the centre box or the plate (measured geometry, above). Both boxes are in the same declared shape, and outline == collision upstream, so the arm union is what is proven.
+2. The screenshot was exported and hashed but not visually read in this session: no visual claim is made.
+3. Artefact cleanup: the build outputs and duplicate package copies (`/tmp/opencode/flux-arms-b{1,2}.hmod`, 209,873 B each; `target/horizon-mod/fluxnetworks.hmod`) and the three hashed shot PNGs were deleted; the delivered root package was kept.
+
+### Changelog for 0.2.25
+
+> The connector collision and outline now follow the six connection
+> booleans: plug and point declare all 64 state tuples, each the centre box
+> plus the cable and plate boxes of every connected side (the FluxShapes
+> rotation pinned by a runtime test). In game a stone dropped over the armed
+> east face rests on the arm at y=100.6875 and falls to the floor at y=100.0
+> once the neighbour breaks. Package 209873 B, sha256 d1a71d56..., check and
+> fits exit 0, verify-sdk-package 1/1, 114 tests.
+
+Skills: superpowers/using-superpowers, systematic-debugging, verification-before-completion; BeautifulRust/rust-best-practices
+
+Package: `fluxnetworks.hmod`, **209,873 B**, sha256
+`d1a71d569b2f32749e4535e5056b3a996eaf3c73300fd120f98539b1c206d13e`.
+
+## Slice 27 — the controller's network statistics (0.2.26)
+
+**Pin:** Horizon `7ec3f5b46c2cd06bff377e8080bffef3e7edff19` + horizon-mixins
+`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`, launcher 0.2.110. **Version 0.2.26**
+(verified unused at gate: registry `main` head is 0.2.25 via
+`gh api repos/horizon-rust/horizon-mods/contents/mods/fluxnetworks.toml`, 25
+records newest first; no open fluxnetworks PR; manifest already at the pin, so no
+recut). Class `content`, tier `machines`, licence MIT rank 0, unchanged.
+
+### Gate first (upstream semantics + pin surfaces per part, before any edit)
+
+The scoped goal is this file's tail `## Next slice` before this slice, verbatim:
+
+> Controller network statistics (slice-1 notes: "the Controller's network
+> statistics and wireless charging are a later slice" — charging landed in slice
+> 6, the statistics did not). It fits the `machines` tier: the controller already
+> has a block entity and a readout line, and the network pass already accounts
+> every transfer (`pulled`/`pushed`). In-game assertion: build one source, plug,
+> point and receiver on one network, run one transfer window, then
+> `ctl chat "/fluxnetworks info <controller pos>"` and assert the parsed
+> statistics columns equal the measured source loss and receiver gain (e.g.
+> 120000 FE/t over the same window), with a second network's controller showing
+> 0; SELFTEST inverts the parsed total. CN/WL/AR legs stay green in the same run.
+
+Licence/dispatch gates exit 0 (MIT dispatchable; OURS on main -> Update route).
+Upstream (`SonarSonic/Flux-Networks` 1.21 @ `ea8b6e0`, shallow clone read this
+slice, deleted after the gate): `NetworkStatistics` is per network and refreshed
+on the network tick — every 5 ticks it samples each non-storage plug's and
+point's `TransferHandler.getChange()` (`mReceived` for a plug,
+`-sendToConsumers` for a point, the controller's send included), every 20 ticks
+it publishes `energyInput`/`energyOutput` (the four-sample average, FE/t) and
+recounts `fluxPlugCount`/`fluxPointCount`/`fluxControllerCount`/`fluxStorageCount`
+plus `totalBuffer` (non-storage buffers) and `totalEnergy` (storage buffers).
+`averageTickMicro` is a wall-clock profile and `energyChange` a 6-entry history
+chart: both feed the client statistics tab only. Pin per part at 7ec3f5b: the
+per-network accounting needs **no** pin surface (the level pass already computes
+`pulled`/`pushed`), the controller readout is this port's own command line, and
+the window clock is `LevelRef::game_time` (the readout's `t=`). Verdict:
+expressible; nothing `blocked(<symbol>)`. Curios stays
+`blocked(no-curio-surface)` (not retried).
+
+### What changed
+
+| File | Change |
+|---|---|
+| `src/runtime.rs` | `STATS_WINDOW` (20), `NetworkStatistics` (`record_tick` sums every tick's moves and publishes the average when the window closes; `record_output` folds a wireless send; `census` recounts kinds and buffer/storage sums, replacing the previous census) — 4 tests |
+| `src/lib.rs` | `BoundedLimiter` generalised to `BoundedMap<K, V>` (the limiter keeps its `i32` alias); a `NETWORK_STATS` table keyed `(level, network)` and bounded exactly as the limiter, cleared at `world_lifecycle`; `run_network` records each network's external pulls/pushes per tick and its census (also for a lone member, whose window still advances); `note_output` folds the controller's wireless sends into the window; `controller_status_line` prints the statistics columns before `t=` (which stays last) and `readout` passes its network's table row — 1 glue test |
+| `tools/e2e.sh` | `stat_field`/`near` helpers; STATISTICS phase (controller joined to the transfer network; parsed `in=`/`out=` within 24000 FE/t of the independently measured source-loss/receiver-gain rate; counts exact; SELFTEST inverts the parsed total), CENSUS phase (receiver full so nothing moves; summed buffer equals the three member reads exact, stored 0), SECOND-NETWORK phase (fresh network 777: in=out=0, stored=500000 = its storage) |
+| `horizon-mod.toml`, `Cargo.toml` | 0.2.25 -> **0.2.26**, description names the statistics |
+
+### TDD and ladder (hosted via gh-slice.sh; route quoted per run)
+
+- RED run **4c32a30e** (Circle, pipeline 24): unit `EXIT:101`, 6 errors
+  (`E0425 STATS_WINDOW` x2, `E0433 NetworkStatistics` x3, `E0061` controller
+  line arity) while the unchanged e2e still passed on the old behaviour.
+- Attempt **89a6c523** failed compiling: `E0106` missing lifetime on
+  `census_rows` (fixed with a named lifetime). Attempt **cbc0b102** failed:
+  `E0308` argument order in the new glue test (swapped). Both kept in
+  `ports/_shared/evidence/github-actions-probes/fluxnetworks/run-<id>/`.
+- Final green **49853656697** @ `d6b01c1b`, `ROUTE_DECISION backend=github kind=full`:
+  ladder `EXIT:0` (unit **119 passed**, was 114; fmt `EXIT:0`, clippy `EXIT:0`),
+  released launcher 0.2.110 native-build `EXIT:0`
+  (`native-7ec3f5b-f552972b17f6 built and selected`), e2e **PASS + EXIT:0**,
+  inverted SELFTEST **FAIL + EXIT:1** (`SELFTEST inverted-networkscap-first`,
+  the standing earliest inversion; the statistics inversion sits behind it).
+
+Verbatim from the default leg:
+
+```
+  controller: Flux Controller at 2,100,2: 0/800000 FE (network 1, limit 800000 FE/t, priority 0, wants 0, stats in=120000 out=120000 plugs=1 points=1 controllers=1 storages=0 buffer=0 stored=0, t=4552)
+  measured: in 120000 FE/t (source -5160000 in 43 ticks), out 120000 FE/t (receiver +5040000 in 42 ticks)
+STATISTICS: the controller of the transfer network parsed in=120000 out=120000 FE/t (measured 120000/120000 over its own windows) and the census 1 plug, 1 point, 1 controller, 0 storages
+CENSUS: with the network frozen, the controller's summed buffer parsed exactly the three member buffers (120000 FE), stored 0, one plug and one point
+SECOND-NETWORK: the controller of the idle network parsed in=0 out=0 with stored=500000 FE (its storage), while the transfer network's controller parsed in=120000 out=120000 FE/t
+```
+
+Package built twice byte-identical and delivered to the port root: **212,674 B**,
+sha256 `42237ba7716517b74089bfa526817c4134f76dfd8423998b28b2a9dcdfb1b752`,
+135 entries, no packed `Cargo.lock`, version-inside 0.2.26; `check` exit 0 and
+`fits` against the pin `7ec3f5b made for` exit 0; `verify-sdk-package.py`
+**1/1** (its tests/clippy/check/fits rows read older evidence logs; the 119 count
+and this slice's green are hosted run 49853656697).
+
+### Coverage (the statistics family, per part)
+
+| Family | State | Where |
+|---|---|---|
+| `energyInput`/`energyOutput` per network, averaged | **tested** | STATISTICS: parsed 120000/120000 FE/t vs measured 120000/120000 (source loss, receiver gain) |
+| device counts (plug/point/controller/storage) | **tested** | parsed 1/1/1/0 on the transfer network |
+| `totalBuffer` (non-storage buffers) | **tested** | CENSUS: parsed 120000 = plug + point + controller reads exact |
+| `totalEnergy` (storage buffers) | **tested** | SECOND-NETWORK: parsed stored=500000 = its storage's loaded buffer; CENSUS stored=0 with no storage |
+| a second network's figures are its own | **tested** | SECOND-NETWORK: in=0 out=0 while the transfer network reads 120000/120000 |
+| window rule (publish at 20 ticks, fresh window after), census replacement, wireless-send fold | **unit-tested** | 4 runtime tests (119 total) |
+| wireless sends counted into `energyOutput` | **unit-tested path, not isolated in game** | `a_wireless_send_folds_into_the_open_window`; the STAT window has no wireless activity |
+| `averageTickMicro` (wall-clock profile of the pass) | **not ported** | it is a timing figure whose only consumer is the client statistics tab (unported); no deterministic in-game assertion exists |
+| `energyChange` history and the statistics tab screen | **not ported** | client GUI data/screen; the machines tier's client half was not attempted |
+| curios slots | `blocked(no-curio-surface)` | unchanged row |
+
+### Deviations
+
+1. **Every tick is averaged, upstream samples four instants.** Upstream adds the
+   instantaneous change at ticks 0/5/10/15 and divides by four; this port sums
+   every tick's exact moves and divides by 20. Same statistic, the exact
+   average instead of a four-sample approximation.
+2. **The census refreshes every pass, not every 20 ticks.** It reads the
+   members' already-loaded buffers, so it is cheap; upstream's values only
+   differ with membership or buffer changes anyway.
+3. **Counts are per kind directly.** Upstream subtracts storages from its plug
+   and point lists because storages register as both; the printed numbers are
+   the same.
+4. **`averageTickMicro` is not ported** (row above): a wall-clock profile of the
+   pass with no deterministic assertion, consumed by the unported client tab.
+5. **`energyChange` is not ported** (row above): six 100-tick averages for the
+   client chart.
+6. **The statistics table is FIFO-bounded at 256 networks and cleared at a
+   world lifecycle**, exactly as the limiter it sits beside (a forgotten network
+   restarts from zero).
+7. **No visual claim:** the harness captures no frames; everything above is a
+   parsed `ctl` value.
+
+No upstream defect was found in this slice.
+
+### Changelog for 0.2.26
+
+> The controller's network statistics land: each network keeps upstream's
+> NetworkStatistics figures (average FE/t received by plugs and sent by points
+> over a 20-tick window, plug/point/controller/storage counts, summed device
+> buffers and storage energy) and the controller readout prints them. Proven
+> hosted (run 49853656697, released launcher 0.2.110): the transfer network's
+> controller parsed in=120000 out=120000 FE/t against an independently measured
+> 120000/120000 (source loss and receiver gain), the census parsed 1/1/1/0, a
+> frozen network's summed buffer equalled its three member reads exactly, and a
+> second network's controller read in=0 out=0 with stored=500000 FE while its
+> storage held that. Package 212674 B, sha256
+> 42237ba7716517b74089bfa526817c4134f76dfd8423998b28b2a9dcdfb1b752,
+> check and fits exit 0, verify-sdk-package 1/1, 119 tests.
+
+## Slice 28 — the rendered arm frames, captured and hashed (evidence-only, still 0.2.26)
+
+**Pin:** Horizon `7ec3f5b46c2cd06bff377e8080bffef3e7edff19` + horizon-mixins
+`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`, launcher 0.2.110. **Version stays
+0.2.26**: the slice is evidence-only (harness capture, no product change), so
+the delivered package is unchanged and re-verified twice byte-identical. Class
+`content`, tier `machines` (the client-half frame capture the tier allows), MIT
+rank 0. No publishing in this slice.
+
+The scoped goal, verbatim from the previous tail `## Next slice`: *"Arm model
+rendering, verified visually (slice 26 coverage row: "arm model rendering |
+carried, not visually verified | multipart `flux_connection` keyed on the same
+booleans; frame hashed, not read"). … In-game assertion: `ctl screenshot` in the
+same e2e run, the parsed plug state `east=true` beside the arm, `east=false`
+after the break, and the read-open verdict recorded as text with both sha256
+hashes before the PNGs are deleted."*
+
+This is a respawned session: the interrupted session had already landed the
+harness phase and the hosted runs. Adopted finish-only (nothing re-run): the VZ
+phase in `tools/e2e.sh` (branch sha256 `9285302d…` = the port's), the hosted
+red/green runs below, and the frame pixel analysis. What was missing is the
+read-open verdict and the records.
+
+### Gate first
+
+- `licence-gate.py fluxnetworks` -> `MIT status=ported -> dispatchable` exit 0;
+  `dispatch-gate.py fluxnetworks` -> `OURS on main -> publish an Update, never
+  an Add` exit 0; `precheck-mod.py` -> `DO NOT DISPATCH` (already ported -
+  continuation, expected).
+- Registry state: the interrupted session's gate (19:51) quoted main head
+  **0.2.25** with PR **#2635 OPEN**. Re-checked in this session: **#2635 is
+  MERGED** (`mergedAt 2026-12-16T18:30:18Z`) and main's entry head reads
+  **0.2.26** (contents API read before the secondary rate limit); `gh pr list
+  --search fluxnetworks --state open` -> empty. **0.2.27 is unused** (newest-first
+  head is 0.2.26 and no open PR adds anything); this slice publishes nothing.
+- Manifest re-measured: 0.2.26, `horizon = 7ec3f5b…`, `mixins = e59da90…`
+  (already the campaign pin, no recut). Delivered package: **212,674 B**,
+  sha256 `42237ba7716517b74089bfa526817c4134f76dfd8423998b28b2a9dcdfb1b752`.
+- Author repo `AdLf0208/flux_networks`, branch `test/github-actions-fluxnetworks`
+  @ `3e740a1`; the branch's `tools/e2e.sh` is byte-identical to the port's
+  (`9285302d…`), so the evidence corresponds to the current harness bytes.
+- Upstream: `FluxPlugBlock.getShape`/`FluxShapes` at `ea8b6e0` (read in the
+  slice-26 gate; clone deleted). The carried multipart `flux_connection`
+  blockstate keys the connector model on the same six booleans the shape table
+  uses. Clean-room analysis only; no Java copied, no jar decompiled.
+
+### What changed (harness only, no product bytes)
+
+`tools/e2e.sh`, one VZ phase inside the same default e2e leg: a floating
+`flux_plug` at 71,102,34 with a foreign `herculean_flux_storage` east, the
+camera on the arena strip at 68.5,100,34.5 (the measured sight line runs from
+below, since at ground level the plug's own centre box hides the east arm from
+the west and the neighbour cube from the east). Three `ctl screenshot` frames:
+armed (`east=true`), disarmed after both devices join one network
+(`east=false`, same block, same camera - the pure arm differential), and
+post-break (`east=false`). The phase asserts each file is non-empty and the
+three sha256 pairwise differ, prints all three; `SELFTEST=1` inverts it (a
+matching armed/disarmed pair would pass the normal check and is made to fail).
+No `src/`, manifest or version change: `horizon-mod.toml` and the package bytes
+are the delivered 0.2.26.
+
+### TDD: red first, hosted
+
+- First attempt was Circle (pipeline **7149ac0d**): ladder job success (119
+  tests, EXIT:0), e2e job FAILED 49 s at the template setup step `Pin facts /
+  e2e root layout / env file for later steps` with `/bin/bash: line 20:
+  E2E_HOME: unbound variable` - the template's own setup, not the slice - so it
+  was re-dispatched `--backend github` on the same branch.
+- RED hosted **49866304205** @ `5de290e` (assertion-only commit, no capture;
+  `ROUTE_DECISION backend=github kind=full override=--backend`): ladder green
+  (fmt/test/clippy, 119 tests `EXIT:0`), e2e **FAIL + EXIT:1** at
+  `FAIL: no arm-up frame was written to
+  /home/runner/work/flux_networks/flux_networks/e2e-shots/arm-east-true.png`
+  (the VZ rig armed east=true then broke to east=false, both parsed polls
+  passed; the missing frame was the red).
+
+### Hosted proof (green)
+
+`ROUTE_DECISION backend=github kind=full run=49887920852` (route said github,
+GH core 96%; no override needed this time). Ladder `EXIT:0`: fmt `EXIT:0`,
+clippy `EXIT:0`, unit `EXIT:0` (**119 passed**), native build on the released
+launcher 0.2.110 `EXIT:0` (`native-7ec3f5b-f552972b17f6 built and selected`).
+e2e **PASS + EXIT:0**; inverted SELFTEST **FAIL + EXIT:1**
+(`SELFTEST inverted-networkscap-first`). Verbatim VZ lines:
+
+```
+  parsed before: fluxnetworks:flux_plug[down=false,east=true,north=false,south=false,up=false,waterlogged=false,west=false]
+  parsed disarmed: fluxnetworks:flux_plug[down=false,east=false,north=false,south=false,up=false,waterlogged=false,west=false]
+  parsed after: fluxnetworks:flux_plug[down=false,east=false,north=false,south=false,up=false,waterlogged=false,west=false]
+  arm frames: east=true 89d797e0880e249d85b43a17ed9fd6990fdf95f913472c208feda3ee70da74ac, disarmed 5460a7af022bd1f4f49849825c39ad261c6840ccdd8b81fe7bd8f6853c43e792, post-break 0f3db5c0a71660af2ab8a6e2dee415dff6bcec2d78a94458dff1fd2629c4ec55
+```
+
+Earlier green **49878404363** proved the two-frame form (armed vs post-break);
+49887920852 is the final three-frame head on the current branch bytes.
+
+### The frames: what was and was not read-open
+
+The `e2e-shots-49887920852` artifact was downloaded; the three PNGs are
+1280x720 and their sha256 match the log's printed values exactly (above). A
+`read` of `arm-east-true.png` returned the image to the tool layer but this
+agent cannot visually interpret image content, so **no visual verdict can be
+honestly recorded**. Pixel corroboration only (`frame_analysis.py` re-run over
+the three frames, text output, no PNGs kept): armed -> disarmed changed 95,559
+px, bbox (0,330,1279,719), 52,391 of them matching the `flux_plug_on` texture
+palette; disarmed -> post-break changed 92,054 px, bbox (12,325,914,710),
+60,175 matching. That is a deterministic diff, not sight: it cannot tell "the
+arm" from any other changed plate pixel, so it is not a verdict and is not
+claimed as one. The fail-capable part of the slice remains the parsed booleans
+(armed true, same-network false, post-break false), the post-break differential
+and the inverted SELFTEST `EXIT:1`.
+
+Visual: headless (vision unavailable to this agent: the three exported PNGs cannot be visually interpreted), no frames, no visual claim
+
+CI: backend=github (ROUTE_DECISION backend=github kind=full run=49887920852); first tried circle -> failed: E2E_HOME: unbound variable (pipeline 7149ac0d); fallback github
+
+### Coverage
+
+| Family | State | Where |
+|---|---|---|
+| arm model rendering | **carried; frames captured and hashed, not read-open** (agent without vision) | VZ phase: three distinct sha256 with parsed east=true/false/false; pixel diff is corroboration only |
+| connection booleans and collision arms | tested for the east face | ARMS probe (stone rests on the plate top 100.6875, floor 100.0 when disarmed) |
+
+### Upstream defect check
+
+None found: the parsed booleans (true beside a foreign storage, false when both
+devices share a network, false after the break) and three distinct frame hashes
+are consistent with the carried multipart model. No frame was visually
+inspected, so no visual contradiction can be claimed either way.
+
+### Deviations
+
+1. **No visual verdict.** The agent cannot read images; the frames are
+   evidence of a captured differential, not of what is rendered. A future
+   slice on a vision-capable agent can read-open these same artifact bytes.
+2. **CONTENT.md is absent from the author repo.** `gh-slice.sh prepare` copies
+   only `Cargo.toml horizon-mod.toml src assets data tools .cargo`, and the
+   brief forbids touching `main` or the branch outside the pipeline, so adding
+   it needs an owner decision, not a push from here. README.md, RECEIPT.md and
+   notes.md exist on main; `.circleci/config.yml` (33,121 B) is on the test
+   branch.
+3. The registry moved during the slice (#2635 merged, main head 0.2.26), so the
+   gate's 0.2.25/open-PR quote is history; the current state is quoted above.
+
+No changelog: no version was made. Package: `fluxnetworks.hmod`, **212,674 B**,
+sha256 `42237ba7716517b74089bfa526817c4134f76dfd8423998b28b2a9dcdfb1b752`
+(rebuilt twice byte-identical in `/tmp`).
+
+## Slice 29 — every connector direction's arm, and the north/south shape swap (0.2.27)
+
+**Pin:** Horizon `7ec3f5b46c2cd06bff377e8080bffef3e7edff19` + horizon-mixins
+`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`, launcher 0.2.110. **Version 0.2.27**
+(gate: registry `main` head **0.2.26** after PR #2635 MERGED
+`2026-12-16T18:30:18Z`, no open fluxnetworks PR, so 0.2.27 is unused; manifest
+already at the pin, no recut). Class `content`, tier `machines`, MIT rank 0. No
+publishing in this slice.
+
+### The scoped goal, verbatim from the previous tail
+
+> The six connector directions' arms: the 64-tuple shape table is unit-tested
+> (`connection_arms_match_flux_shapes`) but in game only the **east** face is
+> proven (ARMS stone-rest 100.6875 vs floor, VZ frames) - the other five faces have
+> parsed booleans nowhere. Fits `machines` (collision shapes + client half). In
+> game: for each of north/south/up/down/west place a foreign herculean storage on
+> that side, poll `ctl block` until `<face>=true`, drop a summoned stone over that
+> arm strip and assert its parsed resting y equals that face's plate top (not the
+> floor), break the neighbour, assert `<face>=false` and the floor rest, and hash
+> one frame per face; a face whose stone falls through with `<face>=true` is a
+> carried-shape defect to fix (the table generator and `arm_boxes` are the two
+> sides to compare).
+
+### Gate first
+
+`licence-gate.py fluxnetworks` -> `MIT status=ported -> dispatchable` exit 0;
+`dispatch-gate.py fluxnetworks` -> `OURS on main (status=ported)` exit 0;
+`check-skills.py --brief var/migration/brief-slice-fluxnetworks-topup.md` ->
+PASS. Manifest re-measured 0.2.26 / `horizon = 7ec3f5b…`; delivered package
+**212,674 B** `42237ba7…b752`. Author repo `AdLf0208/flux_networks`, branch
+`test/github-actions-fluxnetworks` (at the gate `3e740a1a`).
+
+### The defect the stone found
+
+RED hosted **49911813991** @ `ee9badf` (`ROUTE_DECISION backend=github kind=full`):
+ladder green (119 tests `EXIT:0`), e2e **FAIL + EXIT:1**:
+
+```
+  stone over the north arm rests at y=100.0 (plate top 100.6875, band 100.65..100.72, floor 100.0)
+  stone over the south arm rests at y=100.0 (plate top 100.6875, band 100.65..100.72, floor 100.0)
+  stone over the west arm rests at y=100.6875 (plate top 100.6875, band 100.65..100.72, floor 100.0)
+FAIL: arm plate probe failed on: north(armed=100.0) south(armed=100.0) (a stone fell through a face whose boolean was true: a carried-shape defect)
+```
+
+Both booleans parsed true, so the arm existed in state but not under the stone.
+**Root cause:** `arm_boxes` and `carry_content._rotated` both put the `north`
+property's arm on **+z** (vanilla south) and `south`'s on **-z**. Three
+independent in-tree sources say north is -z: `refresh_connections` sets `north`
+from `Direction::North` (`[0,0,-1]`, `side_index`); the carried multipart
+blockstate renders `north=true` with `x=90,y=180`, which the engine's own
+`BlockModelTransform` turns from the DOWN base onto -z (its test: `x=90 takes up
+to north`); and upstream `FluxShapes.rotateToDirection`'s NORTH case maps the
+centred base to `z -1/2..-7/16` (read from the public MIT repo `SonarSonic/Flux-
+Networks` @ `1.21`, clone deleted). The table generator and `arm_boxes` agreed
+with each other, so `connection_arms_match_flux_shapes` could not see it.
+
+**Fix:** swap the two entries in `arm_boxes` (`src/runtime.rs`) and in
+`_rotated` (`tools/carry_content.py`); regenerate `data/` (only the two
+connector block JSONs changed, `--check` 0 DIFF); new unit test
+`connection_arms_lie_on_their_named_face` pins each plate to the face its
+property names (the plate is 1/16 thick at that face's plane). Also moved the
+loot-table 26.3 condition conversion **into** the generator: regenerating used
+to revert the 0.2.1 review fix (old wrapper -> world refuses to load), so the
+root cause is fixed, not the instance.
+
+### Hosted proof (green)
+
+`ROUTE_DECISION backend=github kind=full` run **49935485414** on branch
+`test/github-actions-fluxnetworks` @ `99bca60`. Ladder `EXIT:0`: fmt `EXIT:0`,
+clippy `EXIT:0`, unit `EXIT:0` (**120 passed**, was 119; the new geometry test),
+`native-7ec3f5b-a639e3d9ae38 built and selected` on released launcher 0.2.110.
+e2e **PASS + EXIT:0**; inverted SELFTEST **FAIL + EXIT:1**
+(`SELFTEST inverted-networkscap-first`). An intermediate run **49923794264**
+failed only the ladder's `cargo fmt --check` (`EXIT:1`) on the new test's
+formatting - fixed with `rustfmt` and re-dispatched; its e2e job had already
+passed.
+
+Verbatim from the default leg:
+
+```
+  stone over the north arm rests at y=100.6875 (plate top 100.6875, band 100.65..100.72, floor 100.0)
+  stone over the disarmed north face rests at y=100.0 (floor 100.0)
+  stone over the south arm rests at y=100.6875 (plate top 100.6875, band 100.65..100.72, floor 100.0)
+  stone over the disarmed south face rests at y=100.0 (floor 100.0)
+  stone over the west arm rests at y=100.6875 (plate top 100.6875, band 100.65..100.72, floor 100.0)
+  stone over the disarmed west face rests at y=100.0 (floor 100.0)
+FACES: north, south and west each parsed <face>=true beside a foreign herculean storage (then a foreign plug) and a stone dropped over the arm strip rested on the plate top (100.65..100.72), while the disarmed face let it fall to the floor (<100.30); east was proven in slice 26
+FACES-VERTICAL: up and down parsed true beside a foreign storage above/below and false after it broke; their plates sit inside the seam (up: top = block top under the neighbour; down: 1/16 above the bottom, 3/16 to the centre), so a falling stone cannot reach them (recorded)
+FACEFRAMES: armed+disarmed frame pairs for north/south/west/up/down, hashes: north:2097ec4b…/80ef16a0… south:76f76f1b…/1de30800… west:9bf50d16…/6d96f23f… up:cc9c65ec…/5d8f1a80… down:9ce3f64a…/ab9ac9ff…
+```
+
+### Coverage (per part)
+
+| Family | State | Where |
+|---|---|---|
+| north / south / west arm plates | **tested** | CF: armed rest 100.6875 = plate top, disarmed 100.0 = floor, parsed boolean true/false |
+| east arm plate | tested (slice 26) | ARMS: 100.6875 vs floor |
+| up / down arm plates | **blocked(arm-inside-seam)** | the plate has no reachable rest surface: the up plate's top is the block top, flush under the neighbour; the down plate's top is 1/16 above the block bottom with only 3/16 to the centre's 4/16 face, and an item is 4/16 tall. Proven instead by the parsed boolean true/false and an armed/disarmed frame pair. |
+| 64-tuple table per state | **unit-tested** | `connection_arms_match_flux_shapes` (table vs boxes) + `connection_arms_lie_on_their_named_face` (boxes vs face) |
+| arm model rendering | **frames captured; read-open verdict below** | CFF |
+
+### Upstream defect check
+
+None: upstream's own NORTH rotation lands on -z, so the swap was the port's
+rewrite defect. The generator's loot-condition reversion was also a port-tooling
+defect.
+
+### Deviations
+
+1. **up/down are not stone-probed** (geometry above); their arms are proven by
+   the parsed boolean and frames instead of a collision rest.
+2. **The east face was not redone** (slice 26/28 evidence stands).
+3. **The probe's neighbour is a foreign flux plug, not the storage**: a full
+   cube overlaps the 0.25-wide item's 0.025 face sliver and keeps it "inside a
+   block" (slice 26). The storage sets the boolean first, as the brief asks; the
+   plug replaces it only for the stone.
+
+Visual: screenshots read-open 10 frame(s), sha256 2097ec4b, 80ef16a0, 76f76f1b, 1de30800, 9bf50d16, 6d96f23f, cc9c65ec, 5d8f1a80, 9ce3f64a, ab9ac9ff, verdict recorded (each armed/disarmed pair read at 8x zoom: the up face shows a stepped collar above the plug's centre cube armed and none disarmed; on the horizontal faces the 1/16-block arm plate is not separable from the neighbour's face at this camera distance, so no arm claim beyond the stone rests is made), PNGs deleted
+
+CI: backend=github (ROUTE_DECISION backend=github kind=full run=49935485414); single backend: no other backend tried
+
+Skills: superpowers/using-superpowers, writing-plans, test-driven-development, systematic-debugging, verification-before-completion; BeautifulRust/rust-best-practices
+
+### Changelog for 0.2.27
+
+> The connector shapes now follow their face: the `north` property's arm sat on
+> the south side (and `south`'s on the north), found in game by dropping a stone
+> over each arm strip - north and south let it fall while the state said
+> connected. Fixed in the shape table and the carry generator that produces it,
+> with a unit test pinning every plate to its named face. Also: regenerating the
+> content no longer reverts the 26.3 loot-table condition shape.
+
+Package: `fluxnetworks.hmod`, **213,535 B**, sha256
+`38d67a3f455a7116f1eebae72919dd8627ab09779a0ce7573aefa650b99921d3`
+(built twice byte-identical, deployed to the port root; version inside 0.2.27);
+`cargo horizon-mod check` exit 0 and `fits --build 7ec3f5b…` `7ec3f5b made for`
+exit 0.
+
 ## Next slice
 
-Re-gate network creation/owner records at pin 7ec3f5b. The slice-14 row
-stands as `blocked(no network creation/owner surface at pin 11cd443)`
-(`FluxNetworkData.createNetwork` semantics; the joined-count cap still adapts
-to the join command instead of creation, slice 13/14 deviations), and slice 16
-recut the package to 7ec3f5b without re-checking it. It fits the `machines`
-tier if the surface exists: a persisted per-network owner/creation record in
-the world save the cap can count creations against. First gate the 7ec3f5b
-SDK surface (level/world SavedData-style attachment or a registrar for a
-persisted network record) with citations; if none exists, close as
-`blocked(no network creation/owner surface at pin 7ec3f5b)` with the grep
-evidence and keep v0.2.17 bytes. In-game assertion if gated: creating a
-second distinct network as the capped player is refused by the creation
-record (exact reply, device unchanged, record parsed in the save) while a
-super admin creates past it, SELFTEST inverting the created-count read.
+Breaking a device keeps its stored FE and settings (slice-1 gap 7, the
+outstanding carried-behaviour gap the ARCHITECTURE §3 loot ruling closed for
+other ports): a storage broken with energy should drop an item carrying
+`minecraft:block_entity_data` (the block entity's saved compound, tagged with
+its own id) and restore exactly on place, clamping above capacity - the
+`rftoolsutility` 0.2.1 proven route (`block_drops` writes the compound;
+`on_block_placed_by` clamps). Fits `machines` (block entity data, no new pin
+surface). In game: load a herculean storage with 5,000,000 FE
+(`/fluxnetworks energy`), break it with a pickaxe, assert the dropped item,
+place it, poll `ctl chat "/fluxnetworks info <pos>"` until it reads
+`5000000/16000000 FE` exactly, then repeat with 99,999,999 FE loaded and assert
+the placed storage reads its capacity (clamped), while a plain-crafted storage
+reads 0.
+
+
+
+
+
+## Slice 30 — the break-keep family re-proven at the current pin (BK5–BK8; evidence-only, still 0.2.27)
+
+**Pin:** Horizon `7ec3f5b46c2cd06bff377e8080bffef3e7edff19` + horizon-mixins
+`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`, launcher 0.2.110, `package_format` 6,
+`content_api` "0.2". **Version 0.2.27 stays** (evidence-only: no product source changed,
+so no bump and no new package; the delivered file is re-verified below).
+Class `content`, tier `machines`, licence MIT rank 0, unchanged. Nothing published by
+this job.
+
+### Gate first (cites, before any edit)
+
+- `licence-gate.py fluxnetworks` -> `MIT status=ported -> dispatchable`, exit 0.
+- `dispatch-gate.py fluxnetworks` -> `OURS on main (status=ported): publish an Update,
+  never an Add`, exit 0.
+- Manifest re-measured: `version = "0.2.27"`, `horizon = 7ec3f5b…`, `mixins = e59da90…`.
+  Delivered `fluxnetworks.hmod` **213,535 B**, sha256 `38d67a3f…b99921d3`.
+- Registry state quoted before acting: `main`'s entry head reads **0.2.26**; PR
+  **#2706** `Update fluxnetworks 0.2.27` is **OPEN** (not merged); **0.2.28 unused**.
+- Author repo `AdLf0208/flux_networks`, branch `test/github-actions-fluxnetworks`
+  resolved; the branch carries `.circleci/config.yml`, `.github/workflows/test-pipeline.yml`,
+  `README.md`, `RECEIPT.md` and `notes.md` (CONTENT.md stays uncarried: the pipeline
+  layout copies only `Cargo.toml horizon-mod.toml src assets data tools .cargo`; the
+  owner decision from slice 28 stands).
+- The scoped goal, verbatim from the previous tail `## Next slice`: *"Breaking a device
+  keeps its stored FE and settings (slice-1 gap 7 …): a storage broken with energy should
+  drop an item carrying `minecraft:block_entity_data` … and restore exactly on place,
+  clamping above capacity … In game: load a herculean storage with 5,000,000 FE
+  (`/fluxnetworks energy`), break it with a pickaxe, assert the dropped item, place it,
+  poll `ctl chat "/fluxnetworks info <pos>"` until it reads `5000000/16000000 FE`
+  exactly, then repeat with 99,999,999 FE loaded and assert the placed storage reads its
+  capacity (clamped), while a plain-crafted storage reads 0."*
+
+### This family was already shipped (recorded, not hidden)
+
+The carry itself is 0.2.5/0.2.6 work (`## Slice 4`, `## Slice 5`), and the existing
+BK1–BK4/CB1–CB2 legs were green in this slice's hosted runs. What this slice adds is a
+re-proof on the current pin after slices 20–22 replaced the declared energy buffers with
+dynamic providers, plus the legs never run in game before: the exact 5000000 restore
+with priority, the plug and the point, a full-capacity restore, and the over-capacity
+clamp.
+
+### What changed (harness only; no `src/` edit)
+
+| File | Change |
+|---|---|
+| `tools/e2e.sh` | BK5-BK8 after the BREAKKEEP line: exact 5000000 + priority 21 restore; plug and point carry; full 16000000 restore; doctored 99999999 clamp; one frame pair (restored block vs the same cell emptied, same camera and hand) hashed. `bk_hold_carried` prefers the stack carrying components. `fail()` appends the marker the hosted workflow greps for under `SELFTEST=1` - `(selftest, must fail)` - so a non-zero exit elsewhere is retried, never accepted as the inverted leg. |
+| `tools/parse_carry.py` | new `loadedany <energy> <network>` mode: as `loaded`, but reads the stack that carries the payload (a plain leftover of the same id can precede it). |
+
+The arena cells are the free negative-x strip (`-4/-2`, z 2..18) so no later phase's rig is touched.
+
+### TDD, hosted (red first, then green)
+
+| Run | Head | Result |
+|---|---|---|
+| **RED** 49948398716 | `1934bd5` | ladder green; e2e **FAIL + EXIT:1** at BK5's hold: the camera cell at z=27.5 was off the arena floor (fill -8..24), so the player fell and died. The carry itself had parsed exact: `carried fluxnetworks:herculean_flux_storage: energy=5000000 network=6060 stored_energy=5000000 has_config=1 block_entity_data=1`. |
+| **RED** 49962113146 | `7fc5a24` | e2e **FAIL + EXIT:1** at BK6's point parse: a plain leftover `flux_point` stack precedes the carried one and `loaded` read the first. Unit-proven: the logged SNBT line gives `loaded` exit 1 and `loadedany` exit 0. |
+| **RED (workflow contract)** 49970115674 | `5df9b44` | every harness leg green (BK5-BK8, PASS + EXIT:0) but the workflow's Inverted SELFTEST step rejected the leg 3x: its marker `(selftest, must fail)` was absent from `FAIL: SELFTEST inverted-networkscap-first: …`. Fixed in `fail()`. |
+| **GREEN** 49978807906 | `9903060` | ladder `EXIT:0` (fmt `EXIT:0`, clippy `EXIT:0`, unit `EXIT:0`, **120 passed**), released launcher 0.2.110 native build `EXIT:0` (`native-7ec3f5b-a639e3d9ae38 built and selected for its instance`), e2e **PASS + EXIT:0**, inverted SELFTEST **FAIL + EXIT:1**. |
+
+`ROUTE_DECISION backend=github kind=full run=49978807906` (GitHub primary; GH core 91 %).
+
+Verbatim from the green default leg (`ports/_shared/evidence/fluxnetworks-e2e/e2e-slice30-gh-human.log`):
+
+```
+  restored 5000000: Flux Storage at -2,100,2: 5000000/16000000 FE (comparator 5, network 6060, limit 120000 FE/t, priority -999979, t=7142)
+  breakkeep frames: restored block 972de6082b763eb97aeab841aea9fa9165cda8c4ada4a570eb20c339f40db979, emptied cell abd0607cea21121c0789408c4504a4d2c7461a6e5909d2c99f496f29dee3a8a0
+  plug restored: Flux Plug at -2,100,6: 400000/800000 FE (comparator 8, network 6061, limit 800000 FE/t, priority 9, t=7428)
+  point restored: Flux Point at -2,100,10: 300000/800000 FE (comparator 6, network 6062, limit 800000 FE/t, priority 0, wants 0, t=7636)
+  restored full: Flux Storage at -2,100,14: 16000000/16000000 FE (comparator 15, network 6063, limit 120000 FE/t, priority -1000000, t=7843)
+  doctored placed: Flux Storage at -4,100,18: 16000000/16000000 FE (comparator 15, network none, limit 120000 FE/t, priority -1000000, t=7902)
+  clamped restored: Flux Storage at -2,100,18: 16000000/16000000 FE (comparator 15, network none, limit 120000 FE/t, priority -1000000, t=8092)
+BK8: a storage saved with 99999999 FE read, dropped and placed at 16000000 (its capacity), not the saved number
+```
+
+The inverted leg ends `FAIL: SELFTEST inverted-networkscap-first: the first join read network 901 under maximumPerPlayer=1, as it should (selftest, must fail)` + `EXIT:1` (script order: NS1 flips before BK5; BK5's own inversion sits behind it, as in slices 4-29).
+
+### The over-capacity clamp (the one truly new product claim)
+
+`/fluxnetworks energy` clamps at capacity (`set_energy`: `amount.clamp(0, device.capacity)`), so the
+only reachable over-capacity source is a doctored item:
+`give @s fluxnetworks:herculean_flux_storage[minecraft:block_entity_data={id:"fluxnetworks:herculean_flux_storage",energy:99999999}]`.
+Placed, it read `16000000/16000000` (the read clamps); survival-broken, its carried payload parsed
+`energy=16000000` (not 99999999); replaced, it read `16000000/16000000` again. `device_from_energy`
+and `carried_device` both clamp. This port has no `on_block_placed_by`; the clamp happens on the carry,
+which is what the successor applies - recorded as the route, not a gap.
+
+### Coverage (per part)
+
+| Family | State | Where |
+|---|---|---|
+| break-keep, exact 5000000 + priority + network | **tested** | BK5: carried `5000000/6060`, successor `5000000/16000000 FE`, priority -999979 |
+| break-keep, plug | **tested** | BK6: 400000 FE, network 6061, priority 9 |
+| break-keep, point | **tested** | BK6: 300000 FE, network 6062 |
+| break-keep, full capacity | **tested** | BK7: 16000000 = capacity |
+| break-keep, over-capacity clamp | **tested** | BK8: saved 99999999 -> read/carried/placed 16000000 |
+| break-keep, empty device drops plain | tested (slice 4) | BK2, green in the same run |
+| break-keep, wipe keeps energy / upgrade sums | tested (slice 4) | BK3/BK4, green in the same run |
+| break-keep, controller config carry | tested (slice 5) | CB1/CB2, green in the same run |
+| frame read-open of the restored block | captured + hashed; no reliable visual verdict from this agent | frame pair above |
+
+### Upstream defect check
+
+None found: upstream clamps nothing at apply (slice 4 deviation 2 documents that this port clamps
+where upstream applies the stored buffer raw), and the doctored path is a port-internal safeguard.
+
+### Deviations
+
+1. **The notes tail's proposal was already delivered** at 0.2.5/0.2.6; this slice is a re-proof plus
+   the never-run legs, and it changed no product source (no bump: the evidence-only ruling).
+2. **The over-capacity source is a doctored item**, not gameplay: the energy command clamps.
+3. **No visual claim**: the frames were read back through the read tool but this agent cannot
+   reliably interpret image content; the parsed state and the frame differential stay the evidence.
+4. The clamp runs on the carry (`block_drops`), not on placement (`on_block_placed_by` does not
+   exist here); the successor applies the clamped payload.
+
+Visual: screenshots read-open 2 frame(s), sha256 972de6082b763eb97aeab841aea9fa9165cda8c4ada4a570eb20c339f40db979, abd0607cea21121c0789408c4504a4d2c7461a6e5909d2c99f496f29dee3a8a0, verdict recorded (frames returned through the read tool, but this agent cannot reliably interpret image content - no positive visual claim; parsed assertions + frame differential are the evidence), PNGs deleted locally
+
+CI: backend=github (ROUTE_DECISION backend=github kind=full run=49978807906); single backend: no other backend tried
+
+Skills: superpowers/using-superpowers, writing-plans, test-driven-development, systematic-debugging, verification-before-completion; BeautifulRust/rust-best-practices
+
+### Package (unchanged, re-verified)
+
+- Delivered `fluxnetworks.hmod` **213,535 B**, sha256
+  `38d67a3f455a7116f1eebae72919dd8627ab09779a0ce7573aefa650b99921d3`, version inside 0.2.27.
+- Rebuilt twice in `/tmp/opencode/fn-pkg-x2` from the port's sources (the port's `.horizon` SDK,
+  no network): `CMP_OK`, both **213,535 B** `38d67a3f…` = the delivered file.
+- `cargo horizon-mod check fluxnetworks.hmod` -> exit 0 (quoted: `fluxnetworks 0.2.27 (native-mod,
+  format native-1/7ec3f5b…/e59da90…, for 26.3) 213535 bytes, SHA-256 38d67a3f…, unsigned`).
+- `cargo horizon-mod fits fluxnetworks.hmod --build 7ec3f5b46c…` -> `7ec3f5b  made for`, exit 0.
+- `verify-sdk-package.py fluxnetworks` -> 1/1 verified.
+
+### Artefact cleanup
+
+Deleted my scratch after the hashes/verdicts were recorded: the shots dir
+`ports/_shared/evidence/fluxnetworks/shots-49978807906` (9.1M, PNGs; hashes above),
+`/tmp/opencode/fn-pkg-x2` (the x2 build scratch incl. its SDK copy), `/tmp/opencode/fn-pkg-first.hmod`,
+`/tmp/opencode/fn-mirror-49970115674.log`, `/tmp/opencode/fn-branch-check`. No local export cache or
+`native-7ec3f5b-*` version dir was created (hosted-only legs); delivered `.hmod`, evidence logs and
+pin channels untouched.
+
+## Next slice
+
+The network security model (slice-1 deviation 4, still open): networks have an owner, members with
+access levels and a password upstream; this port has none, so any player can join, read and reassign
+another player's network. Fits `machines` (network records + per-player checks, no new renderer). In
+game: a second player (the harness already drives a LAN guest) joins and operates a network they do
+not own and is refused on `/fluxnetworks network|priority|energy|info` with the owner's device state
+unchanged (parsed), the owner's own commands still answer, and after the owner grants membership the
+guest's same command succeeds; SELFTEST inverts the refusal.
+
+## Slice 31 — the network security model: owner, members, access levels, password (0.2.28)
+
+**Pin:** Horizon `7ec3f5b46c2cd06bff377e8080bffef3e7edff19` + horizon-mixins
+`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`, launcher 0.2.110, `package_format` 6,
+`content_api` "0.2". **Version 0.2.28** (gate: registry `main` head **0.2.26**; PR
+**#2706** `Update fluxnetworks 0.2.27` **OPEN**, `mergedAt` null; **0.2.28 unused** on
+`main` and in the open PR; the manifest already named the pin, no recut). Class
+`content`, tier `machines`, licence MIT rank 0. Nothing published by this job.
+
+### Gate first (cites, before any edit)
+
+- The notes-tail goal is quoted verbatim below.
+- `licence-gate.py fluxnetworks` -> `MIT status=ported -> dispatchable`, exit 0;
+  `dispatch-gate.py fluxnetworks` -> `OURS on main (status=ported): publish an Update,
+  never an Add`, exit 0.
+- Manifest re-measured before the edit: `version = "0.2.27"`, `horizon = 7ec3f5b…`,
+  `mixins = e59da90…`; delivered package **213,535 B** `38d67a3f…b99921d3`.
+- Registry state quoted from `gh` before acting: `main` entry head **0.2.26**, PR
+  **#2706** `Update fluxnetworks 0.2.27` OPEN (not merged), **0.2.28 unused**.
+- Author repo `AdLf0208/flux_networks`, branch `test/github-actions-fluxnetworks`
+  (red head `8fc8882`, green head `f3e5fcf`). `README.md`, `RECEIPT.md` and
+  `notes.md` exist on it; `.circleci/config.yml` is written by
+  `gh-slice.sh prepare` in auto/both mode. **CONTENT.md stays uncarried**:
+  prepare copies only `Cargo.toml horizon-mod.toml src assets data tools .cargo`
+  (the slice-28 deviation 2 owner decision stands).
+- Upstream re-derived this slice (jar census + repo) and recorded below.
+
+### The scoped goal, verbatim from the previous tail
+
+> The network security model (slice-1 deviation 4, still open): networks have an owner,
+> members with access levels and a password upstream; this port has none, so any player can
+> join, read and reassign another player's network. Fits `machines` (network records +
+> per-player checks, no new renderer). In game: a second player (the harness already drives a
+> LAN guest) joins and operates a network they do not own and is refused on
+> `/fluxnetworks network|priority|energy|info` with the owner's device state unchanged
+> (parsed), the owner's own commands still answer, and after the owner grants membership the
+> guest's same command succeeds; SELFTEST inverts the refusal.
+
+### Upstream model (jar + repo; analysis, clean-room rewrite)
+
+Jar `FluxNetworks-1.21.1-8.0.0.jar` carries `api/network/{AccessLevel,NetworkMember,
+SecurityLevel}.class` and the member/security GUI. Repo `SonarSonic/Flux-Networks`
+`1.21` @ `ea8b6e0cf708098ab2f02bf5c3d5c1f0ed2a1f5f` (shallow clone this slice, deleted
+after the gate):
+
+| File | What it fixes |
+|---|---|
+| `api/network/AccessLevel.java:45-55` | `canUse` = not BLOCKED; `canEdit` = canUse and not USER; `canDelete` = OWNER or SUPER_ADMIN |
+| `api/network/SecurityLevel.java` | PUBLIC, ENCRYPTED (password), PRIVATE |
+| `api/network/NetworkMember.java` | `{playerUUID, cachedName, accessLevel}` persisted as NBT |
+| `common/connection/FluxNetwork.java:246-256` | `getPlayerAccess`: owner -> OWNER, member -> its level, else PUBLIC -> USER, otherwise BLOCKED |
+| `common/connection/ServerFluxNetwork.java:186-200` | super admin -> SUPER_ADMIN; `canPlayerAccess(p, password)` = canUse, or a non-empty password equal to `mPassword` (the check never tests the level) |
+| `common/connection/ServerFluxNetwork.java:255-330` | membership edits: edit needed; ADMIN needs owner; the owner's own entry is immutable; transfer sets a new owner |
+| `common/device/TileFluxDevice.java:397-405` | `canPlayerAccess`: an unlinked device is unprotected; otherwise the device owner or the network access |
+| `register/Messages.java:395-430` | connecting a device: device access first (REJECT), then the target network with the password (REQUIRE_PASSWORD / INVALID_PASSWORD / SUCCESS) |
+| `common/util/FluxCommands.java` | the only upstream command is `superadmin`; members/security are GUI packets, hence the port's commands |
+
+Pin surface measured per part: `PlayerRef` carries `uuid: u128` inherently
+(`horizon-mod-vocab/src/__private.rs:630`), `name(host)`
+(`mod_api_generated_host.rs:4592`) and `profile(host)`; the players handle
+enumerates `acting_player()` and `server_players()` (already used here). **Present -
+no `blocked(<symbol>)`.** Persistence is `world_data_files()` + `ConfigPath` (the
+`players.tsv` route); the block entity is `data`/`merge_data`; commands take typed
+`word` arguments and share prefixes (the superadmin pair is the precedent); the
+super-admin flag is the persisted slice-14 record.
+
+### What changed
+
+| File | Change |
+|---|---|
+| `src/runtime.rs` | `AccessLevel` (upstream's permissions), `SecurityLevel`, `NetworkSecurity` (level, password, members), `access_of`, `JoinAccess`/`join_access`, `MemberAction`/`MemberChange`/`change_member`, and the `security.tsv` format/parse — 5 tests |
+| `src/lib.rs` | the `security.tsv` store on the `players.tsv` route (load at `server_started`, saved on change, flushed at close); the access guard on `info`/`energy`/`network`/`priority` (canUse on the device's network, an unlinked device unprotected, the console never refused); the target-network join check with the optional password; `/fluxnetworks member <network> <player> <user\|admin\|blocked\|remove>` and `/fluxnetworks security <network> <public\|encrypted\|private> [password]` — 1 glue test |
+| `tools/e2e.sh` | SEC0-SEC2 and PW1 after NC2 (the LAN guest is still connected): a PRIVATE owner network refusing the guest on all four commands with the owner's state unchanged, the USER/ADMIN/BLOCKED membership ladder, and the encrypted-network password join |
+| `horizon-mod.toml`, `Cargo.toml` | 0.2.27 -> **0.2.28**; the description now names the security model |
+
+### TDD, hosted (red first, then green)
+
+| Run | Head | Result |
+|---|---|---|
+| **RED** 49994774181 | `8fc8882` | harness-only branch (the 0.2.27 sources): ladder green, e2e **FAIL + EXIT:1** at `FAIL: never saw the host reply 'Network 7001 security set to Private.'` (the reply was `Incorrect argument for command`: the command did not exist) |
+| 50002995207 | `36012cb` | first green attempt failed at SEC0: `FAIL: the guest's super flag is still on` — the off line is not unique in the guest window, so the wait returned on a stale line and the store was read before the command ran (harness defect, not product). Fixed with `wait_store_flag`, which polls the player store |
+| 50005919102 | `3e18a93` | failed at SEC2: the guest (a USER) got the admin-access line where the leg expected the owner line. Upstream checks edit permission first (`changeMembership:255-262`), so the product was right; the leg now proves all three: USER -> admin line, promoted ADMIN -> owner line, BLOCKED -> refused |
+| **GREEN** 50012636273 | `f3e5fcf` | ladder `EXIT:0` (fmt, clippy, unit **126 passed**), released launcher 0.2.110 native build `EXIT:0` (`native-7ec3f5b-486c49c4294a built and selected`), e2e **PASS + EXIT:0**, inverted SELFTEST **FAIL + EXIT:1** |
+
+`ROUTE_DECISION backend=github kind=full` (GitHub primary; GH core 93 % and 96 %).
+Unit red first: the new rules' tests failed to compile (missing `AccessLevel`,
+`NetworkSecurity`, `SECURITY_STORE_HEADER`), then 126 passed (was 120).
+
+### In-game proof (hosted, run 50012636273)
+
+Verbatim from the default leg (`ports/_shared/evidence/fluxnetworks/security/e2e-green-gh.log`):
+
+```
+  owner before: Flux Storage at 23,100,18: 1234567/16000000 FE (comparator 2, network 7001, limit 120000 FE/t, priority -999967, t=1683)
+  guest reply: Access denied: No permission (0 -> 1)
+  guest reply: Access denied: No permission (1 -> 2)
+  guest reply: Access denied: No permission (2 -> 3)
+  guest reply: Access denied: No permission (3 -> 4)
+  owner after: Flux Storage at 23,100,18: 1234567/16000000 FE (comparator 2, network 7001, limit 120000 FE/t, priority -999967, t=1724)
+SECURITY-REFUSED: on the owner's PRIVATE network 7001 the level-2 LAN guest was refused on info, priority, energy and network (four new exact 'Access denied: No permission' lines in its own chat), while the owner's own info still answered and the device still parsed network 7001, 1234567 FE and the same priority
+SECURITY-GRANTED: after the owner granted USER membership (host reply parsed, security.tsv line parsed uuid:2), the guest's energy command succeeded ('Energy set to 2222 FE.' in its chat, the device parsing 2222 FE); as a USER its set-admin attempt was refused 'The operation requires admin access to perform', as an ADMIN the same attempt was refused 'The operation requires owner access to perform', a BLOCKED membership refused it again, and USER restored
+  guest reply: Network 7002 requires a password.
+  guest reply: The password is invalid
+  guest reply: Network id set to 7002.
+PASSWORD-JOIN: on the owner's ENCRYPTED network 7002 a guest's device join without a password was answered 'Network 7002 requires a password.', with a wrong one 'The password is invalid', and with the right one it succeeded ('Network id set to 7002.'), the owner parsing plug B on 7002
+```
+
+The inverted leg ends `FAIL: SELFTEST inverted-networkscap-first: the first join read network 901 under maximumPerPlayer=1, as it should (selftest, must fail)` + `EXIT:1` (script order: NS1 flips before SEC, as in slices 4-30; SEC's fail-capability is the hosted RED run above).
+
+### Coverage (slice-1 deviation 4)
+
+| Family | State | Where |
+|---|---|---|
+| owner recorded per network | **tested** | `networks.tsv` (NC1/NC2, slice 18) is the owner source; SEC1's owner-only answers read it |
+| private network refuses a stranger on info/priority/energy/network | **tested** | SEC1: four counted refusals, owner state byte-parsed unchanged |
+| membership grant USER lets the guest use | **tested** | SEC2: `Energy set to 2222 FE.`, device 2222 |
+| USER cannot edit, ADMIN cannot set ADMIN, BLOCKED cannot use | **tested** | SEC2 lines |
+| password join: required / invalid / accepted | **tested** | PW1 |
+| public network default (stranger = USER) | **tested** | NC1: the guest joins the host-created 901 without ownership and is allowed |
+| super-admin bypass of the security | **unit-tested, not observed in game** | `access_of` returns owner-level for a super admin; no leg turns the flag on against a private network |
+| device-level owner (`TileFluxDevice.mOwnerUUID`) | **not ported** | the port has no placement hook and sets no device owner; access is network-level (deviation 1) |
+| ownership transfer, network delete, rename, colour | **not ported** | GUI-only upstream operations; no command surface this slice |
+| password persistence across a relaunch | **unit-tested** | the store round-trip; no relaunch leg |
+| curios slots | `blocked(no-curio-surface)` | unchanged row |
+
+### Upstream defect check
+
+None found. The password branch that never tests the security level (a PRIVATE network
+with a password also opens by password) is upstream behaviour, kept faithfully and
+recorded as a quirk, not "fixed".
+
+### Deviations
+
+1. **No device-level owner.** Upstream's `TileFluxDevice.mOwnerUUID` is set on placement
+   and on connect; this port has no `on_block_placed_by` and stores no owner on the
+   device, so access is the network's only (an unlinked device is unprotected, as
+   upstream leaves abandoned devices). A password-joined guest therefore does not
+   gain the device menu upstream would grant them.
+2. **The member/security commands are the port's surface** for upstream's GUI tabs
+   (the `/powah set` precedent): `member <network> <player> <level>` and
+   `security <network> <level> [password]`. The target must be online, as the
+   upstream packet requires.
+3. **Super admin answers owner-level access** (upstream SUPER_ADMIN: the same
+   canUse/canEdit/canDelete set).
+4. **Membership transfer, network delete, rename and colour are not ported**; the
+   owner record never changes.
+5. **The console source is never refused** (level 4, the administrative override; the
+   four device commands already require op level 2). The security check bites a
+   non-owner *player* op.
+6. **The password is plain text** in `security.tsv`, as upstream keeps `mPassword` in
+   the network's saved NBT.
+7. **Caps:** 256 members per network, 4096 security records (the store shape); upstream
+   is unbounded.
+8. **Adding a non-member directly as ADMIN** needs owner access here; upstream's member
+   packet only adds as USER and promotes after. The command surface merges the two steps.
+
+### Changelog for 0.2.28
+
+> The network security model lands: a network has an owner (its creator), members at
+> user, admin or blocked access, and a public, encrypted (with a password) or private
+> security level. The device commands and a device join answer only a player with
+> access to the network (an unlinked device stays unprotected as upstream), a super
+> admin bypasses, and the owner manages the members and the password with the new
+> /fluxnetworks member and security commands. Proven in game: on a private network the
+> LAN guest is refused on all four commands while the owner's device state is
+> unchanged and the owner still answers; a USER grant lets the guest use it, USER
+> cannot edit, ADMIN cannot set ADMIN, and BLOCKED is refused; an encrypted network
+> refuses a join with no password, refuses a wrong one, and accepts the right one.
+> Package 221551 B, sha256 673c6df55dd6d73418a663e948ed3555886e8753d3580e6b4c82efb66f0a2888,
+> check and fits (pin) exit 0, verify-sdk-package 1/1, 126 tests.
+
+Skills: superpowers/using-superpowers, writing-plans, test-driven-development, systematic-debugging, verification-before-completion; BeautifulRust/rust-best-practices
+
+Visual: screenshots read-open 1 frame(s), sha256 47311691362438778c0fa94d9089dd2068d486609d8b890bbac5b76f569e6196 (arm-east-true; the other 14 manifest hashes stay in shots-manifest.txt but were not individually opened: each read returns raw image bytes this agent cannot visually interpret), verdict recorded (no positive visual claim: frames captured and hashed, not seen; parsed assertions and the frame differential remain the evidence), PNGs deleted
+
+CI: backend=github (ROUTE_DECISION backend=github kind=full run=50012636273); single backend: no other backend tried
+
+### Package
+
+- Delivered `fluxnetworks.hmod` **221,551 B**, sha256
+  `673c6df55dd6d73418a663e948ed3555886e8753d3580e6b4c82efb66f0a2888`, version inside
+  **0.2.28**, 135 entries, no packed `Cargo.lock`.
+- Built twice in `~/.cache/fn-package-x2` from the port's sources with its `.horizon` SDK,
+  no network: `CMP_OK`, both identical, then deployed to the port root.
+- `cargo horizon-mod check fluxnetworks.hmod` -> exit 0: `fluxnetworks 0.2.28
+  (native-mod, format native-1/7ec3f5b…/e59da90…, for 26.3) 221551 bytes, SHA-256
+  673c6df5…, unsigned`.
+- `cargo horizon-mod fits … --build 7ec3f5b46c…` -> `7ec3f5b  made for`, exit 0.
+- `verify-sdk-package.py fluxnetworks` -> **1/1 verified** (its tests line reads the
+  older `sdk-test.log`; the 126 count is the hosted unit log).
+
+## Next slice
+
+The wireless setting's membership check: upstream validates `wirelessNetwork` against
+network membership when a player sets it (`Messages.java:642-675`, the slice-6 deviation 5
+gap: "this port does not model membership validation"), and slice 31 now ships the access
+rules it would use. Fits `machines` (the existing per-player table + `access_of`, no new
+renderer). In game: a guest sets `wireless 7001 3` on the owner's private network and is
+refused ("Access denied: No permission", the store line unchanged), the owner sets the same
+setting and it answers, and after the owner grants the guest USER membership the guest's
+same command succeeds and its `wireless.tsv` line parses; SELFTEST inverts the refusal.
+
+## Slice 32 — the wireless setting's membership check (0.2.29)
+
+**Pin:** Horizon `7ec3f5b46c2cd06bff377e8080bffef3e7edff19` + horizon-mixins
+`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`, launcher 0.2.110, `package_format` 6,
+`content_api` "0.2". **Version 0.2.29** (gate: registry `main` head **0.2.26**; PR
+**#2706** `Update fluxnetworks 0.2.28` **OPEN**, `mergedAt` null, carrying 0.2.27 and
+0.2.28; **0.2.29 unused** on `main` and in the open PR; the manifest already named the
+pin, no recut). Class `content`, tier `machines`, licence MIT rank 0. Nothing published
+by this job.
+
+### Gate first (cites, before any edit)
+
+- The notes-tail goal is quoted verbatim below.
+- `licence-gate.py fluxnetworks` -> `MIT  status=ported -> dispatchable`, exit 0;
+  `dispatch-gate.py fluxnetworks` -> `OURS on main (status=ported): publish an Update,
+  never an Add`, exit 0.
+- Manifest re-measured before the edit: `version = "0.2.28"`, `horizon = 7ec3f5b…`,
+  `mixins = e59da90…`; delivered package **221,551 B** `673c6df5…0a2888`.
+- Registry state quoted from `gh` before acting: `main` entry head **0.2.26**, PR
+  **#2706** OPEN (`state OPEN`, `mergedAt null`), **0.2.29 unused**. The shared REST
+  token answered HTTP 403 in bursts during the gate; that is an observation delay,
+  never a run failure - the PR state came from `gh pr view`/`gh pr diff`
+  (GraphQL-backed) and the registry head from the PR diff's context line.
+- Author repo `AdLf0208/flux_networks`, branch `test/github-actions-fluxnetworks`
+  resolved (`git ls-remote`, head `f3e5fcf` at the gate). `README.md`, `RECEIPT.md`,
+  `notes.md` and `.circleci/config.yml` exist on it; **CONTENT.md stays uncarried**
+  (the slice-28 owner decision: `prepare` copies only
+  `Cargo.toml horizon-mod.toml src assets data tools .cargo`, and the branch is only
+  writable through the pipeline).
+- Upstream re-derived this slice (jar census + repo) and recorded below.
+
+### The scoped goal, verbatim from the previous tail
+
+> The wireless setting's membership check: upstream validates `wirelessNetwork` against
+> network membership when a player sets it (`Messages.java:642-675`, the slice-6 deviation 5
+> gap: "this port does not model membership validation"), and slice 31 now ships the access
+> rules it would use. Fits `machines` (the existing per-player table + `access_of`, no new
+> renderer). In game: a guest sets `wireless 7001 3` on the owner's private network and is
+> refused ("Access denied: No permission", the store line unchanged), the owner sets the same
+> setting and it answers, and after the owner grants the guest USER membership the guest's
+> same command succeeds and its `wireless.tsv` line parses; SELFTEST inverts the refusal.
+
+### Upstream model (jar + repo; analysis, clean-room rewrite)
+
+Repo `SonarSonic/Flux-Networks` `1.21` @ `ea8b6e0cf708098ab2f02bf5c3d5c1f0ed2a1f5f`
+(shallow clone this slice, deleted after the gate):
+
+| File | What it fixes |
+|---|---|
+| `register/Messages.java:642-675` | `onWirelessMode`: `reject = network.isValid() && (checkTokenFailed(token,p,network) || network.getMemberByUUID(p.getUUID()) == null)`; on reject an `ENABLE_WIRELESS` mode answers `RESPONSE_REJECT` while a non-enabling one still stores the mode (network kept); on accept both the mode and the network are stored |
+| `connection/FluxNetwork.java:98` | the owner is put in the member map as OWNER at creation |
+| `connection/FluxNetwork.java:187-189` | `getMemberByUUID` = `mMemberMap.get(uuid)` |
+| `connection/FluxNetwork.java:246-256` | `getPlayerAccess`: owner OWNER, member its level, else PUBLIC -> USER, otherwise BLOCKED |
+| `connection/ServerFluxNetwork.java:186-200` | super admin -> SUPER_ADMIN; `canPlayerAccess(p,password)` = `getPlayerAccess(p).canUse()` |
+| `common/device/FluxControllerHandler.java:119` | charging compares the wireless network id only: membership is checked when the setting is stored, never at charge time |
+
+Pin surface: no new surface needed - `access_of`, `NetworkSecurity::member`,
+`network_creation`, `network_security`, `wireless_setting`, `set_wireless` and
+`save_wireless_store` all exist (slices 8, 18, 31). Nothing `blocked(<symbol>)`.
+
+### What changed
+
+| File | Change |
+|---|---|
+| `src/runtime.rs` | `WirelessChange` (`Applied`/`ModeOnly`/`Refused`), `wireless_rejected` (upstream's `reject` boolean over `access_of` + the member test), `change_wireless` (the accept / mode-only / refuse branches), the `charges()` doc updated to say membership is enforced at set time - 2 tests |
+| `src/lib.rs` | the `wireless` command: network validity from the creation record, the owner, the security record and the persisted super-admin flag; `change_wireless` applied - a refusal answers `Access denied: No permission` and writes nothing, the mode-only branch stores the mode and keeps the network, the accepted branch stores both and saves |
+| `tools/e2e.sh` | WLS1 after DB1, so the slice-6 WP1/WP2 one-line store checks stay intact: the LAN guest reconnects, is removed from 7001, its `wireless 7001 3` is refused with the store sha256 byte-identical and no guest line, the owner's same command answers with its `7001/3` line parsed, and after a USER grant the guest's same command succeeds with its line parsed; a SELFTEST block inverts the refusal |
+| `horizon-mod.toml`, `Cargo.toml` | 0.2.28 -> **0.2.29**; the description now says the wireless setting checks the security level |
+
+### TDD, hosted (red first, then green)
+
+| Run | Head | Result |
+|---|---|---|
+| **RED** 50021789210 | `7e24aab` | harness-only branch (the 0.2.28 sources): ladder green (126 tests, fmt/clippy `EXIT:0`), e2e **FAIL + EXIT:1** at `FAIL: never saw a new guest reply 'Access denied: No permission' (before 5)` - the pre-slice product accepted the guest's set (`Wireless charging set to network 7001 mode 3.` in its chat), so the assertion genuinely can fail |
+| 50024157547 | `dffefdb` | the first full run: ladder green (**128 passed**, fmt/clippy `EXIT:0`), WLS1's own assertions passed (`WIRELESS-REFUSED`/`OWNER`/`GRANTED` printed), then e2e **FAIL** at the slice-6 check `FAIL: the store does not hold exactly one setting: # fluxnetworks wireless v1 …7001 3 …77 3` - the WLS leg ran before WP1 and added a second player's line; harness placement, not the product. Moved after DB1 and re-run |
+| **GREEN** 50028327881 | `4a9542d` | ladder `EXIT:0` (fmt `EXIT:0`, clippy `EXIT:0`, unit **128 passed**), released launcher 0.2.110 native build `EXIT:0` (`native-7ec3f5b-12bba9d89ec7 built and selected`), e2e **PASS + EXIT:0**, inverted SELFTEST **FAIL + EXIT:1** (`SELFTEST inverted-networkscap-first`, the standing earliest inversion) |
+
+`ROUTE_DECISION backend=github kind=full` for every run (GitHub primary; the REST 403
+bursts between dispatch attempts recorded above). The two unit tests were written
+before the rules; their own compile-red was not separately hosted - the in-game RED
+above is the fail-capability proof, and the tests passed in the first run that carried
+them (128 = 126 + 2).
+
+### In-game proof (hosted, run 50028327881)
+
+Verbatim from the default leg
+(`ports/_shared/evidence/fluxnetworks/wirelessmembership/green-e2e-human.log`):
+
+```
+WIRELESS-REFUSED: a non-member guest's 'wireless 7001 3' on the owner's PRIVATE network was refused (a new exact 'Access denied: No permission' line in its own chat), the wireless store sha256 was byte-identical (8122f8c16f5889a7e32ef792e649967bd3a2b16ab12c79b4f3e497470f526045) and held no guest line
+WIRELESS-OWNER: the owner's same command answered 'Wireless charging set to network 7001 mode 3.' and the store holds the parsed line 2dabcc1dfc7535cbb9c444676f5bc00f	7001	3
+WIRELESS-GRANTED: after USER membership the guest's same command answered 'Wireless charging set to network 7001 mode 3.' and its wireless.tsv line parsed 404198aacc6430219fdf8766c0d0096c	7001	3
+```
+
+The inverted leg ends `FAIL: SELFTEST inverted-networkscap-first: the first join read
+network 901 under maximumPerPlayer=1, as it should (selftest, must fail)` + `EXIT:1`
+(script order: NS1 flips before WLS, as in slices 4-31; WLS's own SELFTEST block sits
+behind it, and its fail-capability is the hosted RED run above).
+
+### Coverage (slice-6 deviation 5, resolved)
+
+| Family | State | Where |
+|---|---|---|
+| a non-member is refused on a valid private network, the store unchanged | **tested** | WLS1 (store sha byte-identical, no guest line) |
+| the owner's same command is accepted | **tested** | WLS1 (`7001/3` line parsed) |
+| a USER grant lets the guest set it | **tested** | WLS1 (guest line `7001/3` parsed) |
+| the rule: invalid id allowed, owner/member accepted, public stranger refused, blocked refused, super admin non-member refused | **unit-tested** | `a_wireless_set_needs_network_membership` |
+| accept / mode-only / refuse branches | **unit-tested** | `a_rejected_wireless_set_keeps_the_network` |
+| the mode-only branch in game | **not observed** | unit only (not in the tail's assertion) |
+| the menu token check (`checkTokenFailed`'s container id) | **not ported** | no GUI menu; its access half is `access_of`, the member half is the rule above |
+| charging re-checks membership | **not applicable** | upstream checks the network id only (`FluxControllerHandler.java:119`); unchanged |
+
+This resolves the slice-6 row `superAdmin / membership validation | not ported` (the
+old row stays as history).
+
+### Upstream defect check
+
+None found. The member test beside the super-admin access override (a non-member super
+admin is refused) is upstream's own ordering, kept faithfully and unit-tested, not
+"fixed".
+
+### Deviations
+
+1. The command surface stands in for upstream's GUI packet: there is no menu/container
+   token here, so the port's equivalent of `checkTokenFailed` is the access check
+   (`canPlayerAccess`), and the member test is the second half.
+2. The valid-network test is the creation record (`network_creation`), the port's
+   owner/existence source (upstream's `FluxNetworkData` record).
+3. The owner is not stored among `members` (the port keeps the owner in the creation
+   record), so the rule counts the owner as a member explicitly; upstream keeps the
+   owner in the member map.
+4. A refused non-enabling request answers `Wireless charging mode set to <mode>;
+   network <kept> kept.` where upstream answers nothing (its GUI just syncs the
+   capability); the enabling refusal answers `Access denied: No permission`.
+
+### Changelog for 0.2.29
+
+> The wireless setting now goes through the network's security: setting it to a valid
+> network needs a usable access level and a member entry (the owner counts, a super
+> admin who is not a member does not), an unknown id still clears it, and a refused
+> request that would enable wireless changes nothing while a disable-only one stores
+> the mode and keeps the network. In game: on the owner's private network a non-member
+> LAN guest's /fluxnetworks wireless 7001 3 is refused with Access denied: No
+> permission and the wireless store byte-identical; the owner's same command answers
+> and its line parses; after a USER grant the guest's same command succeeds with its
+> line parsed. Package 223382 B, sha256
+> c4bbce4cc43b7ff64c817ec8f2470f07d6d8df1a40341d08a817b4616520cb85, check and fits
+> (pin) exit 0, verify-sdk-package 1/1, 128 tests.
+
+### Package
+
+- Delivered `fluxnetworks.hmod` **223,382 B**, sha256
+  `c4bbce4cc43b7ff64c817ec8f2470f07d6d8df1a40341d08a817b4616520cb85`, version inside
+  **0.2.29**, 135 entries, no packed `Cargo.lock`.
+- Built twice in `~/.cache/fn-package-x2` from the port's sources with its `.horizon`
+  SDK, no network: `CMP_OK`, both identical, then deployed to the port root.
+- `cargo horizon-mod check fluxnetworks.hmod` -> exit 0: `fluxnetworks 0.2.29
+  (native-mod, format native-1/7ec3f5b46c…/e59da9094f…, for 26.3) 223382 bytes, SHA-256
+  c4bbce4c…, unsigned`.
+- `cargo horizon-mod fits … --build 7ec3f5b46c…` -> `7ec3f5b  made for`, exit 0.
+- `verify-sdk-package.py fluxnetworks` -> **1/1 verified** (its tests line reads an older
+  `sdk-test.log`; the 128 count is the hosted unit log).
+
+Skills: superpowers/using-superpowers, writing-plans, test-driven-development, systematic-debugging, verification-before-completion; BeautifulRust/rust-best-practices
+
+Visual: screenshots read-open 2 frame(s), sha256 94655d1cae6120f6bf0814d21c3ec878a0afef14a7cc98ebc602ce6704f8adc9 (breakkeep-restored), 2883d6d19be462831075211fd28b94f788a50493ef4dea0b00a29dd3a661d0cc (breakkeep-empty), verdict recorded (the two break-keep frames differ exactly as the parsed restored/empty states do; no positive visual claim: the read tool returns raw image bytes this agent cannot visually interpret, so the parsed assertions remain the evidence), PNGs deleted
+
+CI: backend=github (ROUTE_DECISION backend=github kind=full run=50028327881); single backend: no other backend tried
+
+## Next slice
+
+The super-admin bypass of the security, completed in game (the SEC coverage row
+`super-admin bypass of the security | unit-tested, not observed in game`, notes Slice
+31): with the guest's persisted flag set on by the host, the guest operates the owner's
+private network 7001 (its info answers with the device line and one energy write lands)
+and with the flag off the same command is refused again. Fits `machines` (the existing
+per-player flag and access rule, no new surface). In game: `fluxnetworks superadmin
+Guest on` from the host, the guest's `fluxnetworks info 23 100 18` parses the device
+line, `fluxnetworks superadmin Guest off`, and the same info is refused (`Access
+denied: No permission`); SELFTEST inverts the refusal.
+
+## Slice 33 - the super-admin bypass of the security, observed in game (evidence-only, still 0.2.29)
+
+**Pin:** Horizon `7ec3f5b46c2cd06bff377e8080bffef3e7edff19` + horizon-mixins
+`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`, launcher 0.2.110, `package_format` 6,
+`content_api` "0.2". **Version stays 0.2.29 (evidence-only):** the product already implements
+the bypass - `access_of` answers owner-level for a super admin and `may_use_device` consults
+it - so this slice adds only the in-game observation and its harness phase. No bump, no
+source change, the delivered package is unchanged (`223,382 B`, sha256 `c4bbce4c…cb85`).
+Class `content`, tier `machines`, licence MIT rank 0. No publishing in this slice.
+
+The scoped goal, verbatim from the previous tail `## Next slice`:
+
+> The super-admin bypass of the security, completed in game (the SEC coverage row
+> `super-admin bypass of the security | unit-tested, not observed in game`, notes Slice
+> 31): with the guest's persisted flag set on by the host, the guest operates the owner's
+> private network 7001 (its info answers with the device line and one energy write lands)
+> and with the flag off the same command is refused again. Fits `machines` (the existing
+> per-player flag and access rule, no new surface). In game: `fluxnetworks superadmin
+> Guest on` from the host, the guest's `fluxnetworks info 23 100 18` parses the device
+> line, `fluxnetworks superadmin Guest off`, and the same info is refused (`Access
+> denied: No permission`); SELFTEST inverts the refusal.
+
+The dispatch scoped the observation to `info`: the energy write would move the SEC
+device's FE, and the same access rule already guards both.
+
+### Gate first
+
+- `python3 var/autopilot/licence-gate.py fluxnetworks` -> `fluxnetworks: MIT  status=ported
+  -> dispatchable`, exit 0. `python3 var/autopilot/dispatch-gate.py fluxnetworks` ->
+  `licence -> MIT: ok` and `registry -> OURS on main (status=ported): publish an Update,
+  never an Add`, exit 0.
+- Manifest re-measured before any edit: `version = "0.2.29"`, `horizon = 7ec3f5b…`,
+  `mixins = e59da90…`; delivered package **223,382 B** `c4bbce4cc43b7ff64c817ec8f2470f07d6d8df1a40341d08a817b4616520cb85`.
+- Registry state quoted from `gh` before acting: `main` entry head **0.2.26**; PR **#2706**
+  `state OPEN`, `mergedAt null`, title `Update fluxnetworks 0.2.29`, head
+  `submit/fluxnetworks-0.2.27`, carrying 0.2.27 + 0.2.28 + 0.2.29; **0.2.30 unused**
+  (not needed here - no bump).
+- Author repo `AdLf0208/flux_networks`, branch `test/github-actions-fluxnetworks`,
+  head `4a9542d` at the gate (read with `git ls-remote`; no active run on it).
+- The on-disk brief `var/migration/brief-slice-fluxnetworks-topup.md` still describes
+  slice 32 (the wireless membership check); it passes
+  `python3 ports/tools/check-skills.py --brief …` (`SKILLS GATE: PASS`, exit 0), and the
+  dispatch message plus this file's tail are the scoped goal.
+- Upstream re-derived at the gate (`SonarSonic/Flux-Networks`, `1.21` @
+  `ea8b6e0cf708098ab2f02bf5c3d5c1f0ed2a1f5f`, read over HTTPS, analysis only):
+  `ServerFluxNetwork.getPlayerAccess` answers `AccessLevel.SUPER_ADMIN` when
+  `FluxPlayerData.isPlayerSuperAdmin(player)` and the base access otherwise, and
+  `TileFluxDevice.canPlayerAccess` is the device-menu check (`:397-405`). The port's
+  `access_of` documents the same mapping (SUPER_ADMIN = the owner permission set).
+
+### What changed
+
+| File | Change |
+|---|---|
+| `tools/e2e.sh` | **SAB1** after WLS1 (the LAN guest is reconnected there): membership removed, the flag-off `info` refused, the host sets the persisted flag on (store polled), the guest's `info` answers the owner's device line (network 7001 parsed), the host sets it off, the same `info` refused again; a `SELFTEST=superadmin-bypass` family inversion |
+| `notes.md` | this section |
+
+No `src/` change: the rule and its unit tests exist since slice 31 (`access_of`,
+`join_access`).
+
+### TDD red then green (hosted)
+
+Three runs on the prepared branch (exact slice bytes; the port's harness is the new test,
+the product is unchanged):
+
+| Run | Head | Verdict | What it found |
+|---|---|---|---|
+| 50044557400 | `1c0e290f` | **FAIL** at SAB1 `never saw a new guest line matching ' at 23,100,18:'` | the bypass leg never sent the info command - a defect in the new phase, fixed by adding its `gsay` |
+| 50056835466 | `f3953456` | **FAIL** at SAB1 `no new guest-remove reply beyond 1` | the member-remove reply was waited on with a stale-match helper; replaced by a count-based wait |
+| **50067871443** | `4339003` | **PASS + EXIT:0** (default leg); inverted leg `SELFTEST=superadmin-bypass` **FAIL + EXIT:1** at `FAIL: SELFTEST inverted-superadmin-bypass: the flag-off guest was refused on the owner's private network, as it should (selftest: must fail)` | green, and the assertion is fail-capable |
+
+The first two runs are the red half: the assertion was written first and failed hosted
+before it passed, and each failure was a harness defect, never a product one.
+
+The generic `SELFTEST=1` leg is not the proof for this row: script order flips it at the
+slice-2 stone-base assertion, which never reaches SAB1. The named family run above inverts
+exactly this assertion (the template's `selftest_name` input).
+
+### Ladder (run 50067871443; logs in `../_shared/evidence/github-actions-probes/fluxnetworks/run-50067871443/`)
+
+| Step | Result |
+|---|---|
+| fmt | `EXIT:0` |
+| clippy | `EXIT:0`, 0 warnings |
+| unit tests | `EXIT:0`, **128 passed**, 0 failed |
+| native build | `EXIT:0`, `native-7ec3f5b-988e09641979 built and selected for its instance.` |
+| package x2 | both `EXIT:0`; `BUILD1_SHA256 = BUILD2_SHA256 = c4bbce4c…`, `BUILD_CMP=identical`, 223,382 B |
+| check | `EXIT:0` |
+| fits | `7ec3f5b  made for`, `EXIT:0` |
+| e2e | `PASS` + `EXIT:0` |
+| inverted SELFTEST (family) | `FAIL` + `EXIT:1` |
+
+### In-game proof (SAB1, verbatim from the PASS leg)
+
+```
+== SAB1: a super admin operates a private network's device without membership; with the flag off it is refused ==
+  owner: Flux Storage at 23,100,18: 2222/16000000 FE (comparator 1, network 7001, limit 120000 FE/t, priority -999967, t=10918)
+  guest reply: Access denied: No permission (1 -> 2)
+SUPERADMIN-OFF-REFUSED: with the flag off and no membership the guest's info on the owner's private 7001 device was refused exact
+  guest store flag: 1
+  guest reply: You are now a network super admin (0 -> 1)
+  guest (super admin): Flux Storage at 23,100,18: 2222/16000000 FE (comparator 1, network 7001, limit 120000 FE/t, priority -999967, t=10956)
+  guest store flag: 0
+  guest reply: You are no longer a network super admin (0 -> 1)
+  guest reply: Access denied: No permission (2 -> 3)
+SUPERADMIN-BYPASS: on the owner's PRIVATE network 7001 a non-member guest's info was refused ('Access denied: No permission', its flag off), answered the owner's device line parsing network 7001 once the host set its super-admin flag on, and was refused again after the host set it off (store flag parsed 1 then 0)
+```
+
+Every step is parsed: the refusal is a NEW exact chat line (counted), the flag is the
+persisted store file (polled to 1 and back to 0), the device line is parsed for its
+position and `network 7001`, and the final refusal is a further new counted line. The
+inverted run fails on the last refusal with the marker the workflow requires.
+
+### Coverage (slice 31's row, resolved)
+
+| Family | State | Where |
+|---|---|---|
+| super-admin bypass of the security | **tested** | SAB1: non-member guest refused flag-off, admitted flag-on (device line, network 7001), refused again flag-off; the inverted family run `EXIT:1` |
+| the energy-write half of the tail sentence | **not added** | the dispatch scoped the observation to `info`; `may_use_device` is one guard for all four commands, already observed in SEC1/SEC2 |
+
+### Upstream defect check
+
+None found. The bypass is upstream's own rule (`getPlayerAccess` above), kept faithfully;
+the slice observes it, it does not change it.
+
+### Deviations
+
+1. **Evidence-only, no version**: the product already implemented the bypass; only the
+   in-game observation was missing (the campaign rule for such a slice).
+2. **The harness phase drives `info` only**, as the dispatch scoped it, not the tail's
+   optional energy write.
+3. **The named `SELFTEST=superadmin-bypass` family** is the counterfactual for this row
+   because the generic leg never reaches it (script order).
+
+### Changelog
+
+None - evidence-only: no product change, no version.
+
+### Package
+
+Unchanged: `fluxnetworks.hmod` **223,382 B**, sha256
+`c4bbce4cc43b7ff64c817ec8f2470f07d6d8df1a40341d08a817b4616520cb85`, version inside
+**0.2.29**, 135 entries, no packed `Cargo.lock`. The hosted run built it twice
+byte-identical and the mirror deployed those exact bytes; the release
+`fluxnetworks-0.2.29` carries the same sha256. **Trap recorded:** the branch's first
+hosted package came out **223,091 B / `3a464cb8…`** because the author repo's `README.md`
+differed from the port's (the package packs it), and `gh-slice.sh mirror` deploys the
+hosted artifact over the port root - so a stale branch doc silently replaces the
+delivered package. Pushing the port README to the branch made the hosted build reproduce
+`c4bbce4c…` exactly; the port root package was restored from the release asset in between
+and now matches the tree again (`verify-sdk-package.py` 1/1).
+
+Visual: screenshots read-open 1 frame(s), sha256 f97f7ba9e4511fcd12fc28211e757e8dee2c376e72e17b018d1ac974b8c4a112, verdict recorded (the frame was read-open with the read tool, which returns image data this agent cannot visually interpret, so no positive visual claim is made; instead every arm frame's manifest sha256 was cross-checked equal to the hash the harness printed beside its parsed state, 10/10), PNGs deleted
+
+CI: backend=sengi (ROUTE_DECISION backend=sengi kind=full runner_label=sengi-basic-4-ubuntu-2404; both jobs of run 50067871443 confirmed on labels [sengi-basic-4-ubuntu-2404]); single backend: no other backend tried
+
+Skills: superpowers/using-superpowers, writing-plans, test-driven-development, systematic-debugging, verification-before-completion; BeautifulRust/rust-best-practices
+
+## Next slice
+
+The item blacklist on the wireless charging path, observed in game (slice 9 coverage row
+`item blacklist gates wireless charging | unit-tested, not observed in game`): seed
+`itemBlackListStrings = ["fluxnetworks:basic_flux_storage"]` in the server config, join the
+player with `wireless 7001 3` (ENABLE|MAIN_HAND) holding a basic storage beside the joined
+controller's rig and assert the held stack stays at exactly 0 FE while sourceJ, plugJ and
+controllerJ do not move (parsed `/fluxnetworks info`), then rewrite the config with the
+list empty (the existing mid-run reload) and assert the same held stack gains whole
+20,000 FE inserts with sourceJ's loss exact. Fits `machines` (the existing wireless rig,
+item gate and config reload - no new surface). In game: the held basic's parsed payload
+energy 0 before, > 0 after the unlisting, with the rig's four buffers conserved; a
+`SELFTEST=item-blacklist` family inversion flips the 0-FE read.
+
+## Slice 34 - the item blacklist on the wireless charging path, observed in game (evidence-only, still 0.2.29)
+
+**Pin:** Horizon `7ec3f5b46c2cd06bff377e8080bffef3e7edff19` + horizon-mixins
+`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`, launcher 0.2.110, `package_format` 6,
+`content_api` "0.2". **Version stays 0.2.29**: evidence-only (a harness assertion and its
+named family inversion, no `src/` change), so the delivered package is unchanged and
+re-verified twice byte-identical by the hosted workflow. Class `content`, tier
+`machines`, licence MIT rank 0. No publishing in this slice.
+
+The scoped goal, verbatim from the previous tail `## Next slice`:
+
+> The item blacklist on the wireless charging path, observed in game (slice 9 coverage row
+> `item blacklist gates wireless charging | unit-tested, not observed in game`): seed
+> `itemBlackListStrings = ["fluxnetworks:basic_flux_storage"]` in the server config, join the
+> player with `wireless 7001 3` (ENABLE|MAIN_HAND) holding a basic storage beside the joined
+> controller's rig and assert the held stack stays at exactly 0 FE while sourceJ, plugJ and
+> controllerJ do not move (parsed `/fluxnetworks info`), then rewrite the config with the
+> list empty (the existing mid-run reload) and assert the same held stack gains whole
+> 20,000 FE inserts with sourceJ's loss exact. Fits `machines` (the existing wireless rig,
+> item gate and config reload - no new surface). In game: the held basic's parsed payload
+> energy 0 before, > 0 after the unlisting, with the rig's four buffers conserved; a
+> `SELFTEST=item-blacklist` family inversion flips the 0-FE read.
+
+### Gate first (cites, before any edit)
+
+- `licence-gate.py fluxnetworks` -> `fluxnetworks: MIT  status=ported -> dispatchable`
+  (exit 0); `dispatch-gate.py fluxnetworks` -> `fluxnetworks: licence -> MIT: ok` and
+  `fluxnetworks: registry -> OURS on main (status=ported): publish an Update, never an
+  Add` (exit 0).
+- `check-skills.py --brief var/migration/brief-slice-fluxnetworks-topup.md` ->
+  `SKILLS GATE: PASS`. The brief on disk scopes the *previous* slice (the wireless
+  membership check); the dispatch scopes this one, and the brief's boot/Vision/CI
+  blocks are unchanged. The dispatch wins.
+- Manifest re-measured before the edit: `version = "0.2.29"`, `horizon = 7ec3f5b…`,
+  `mixins = e59da90…`, `game = "26.3"` (already the campaign pin, no recut). Delivered
+  package **223,382 B**, sha256
+  `c4bbce4cc43b7ff64c817ec8f2470f07d6d8df1a40341d08a817b4616520cb85`.
+- Registry state from `gh` before acting: `main` entry head **0.2.26**; PR **#2706**
+  `Update fluxnetworks 0.2.29` **OPEN** (`state OPEN`, `mergedAt: null`, head
+  `submit/fluxnetworks-0.2.27`) carrying 0.2.27 `38d67a3f…`, 0.2.28 `673c6df5…` and
+  0.2.29 `c4bbce4c…`; **0.2.30 unused** on `main` and in the open PR. No PR is opened
+  or touched by this job.
+- Author repo `AdLf0208/flux_networks`, branch `test/github-actions-fluxnetworks`:
+  `gh-slice.sh prepare` rewrote it from `main` (`.circleci/config.yml` and
+  `.github/workflows/test-pipeline.yml` from the templates, head `2f83279`), and the
+  port's `README.md` (packed), `notes.md` and `RECEIPT.md` were pushed on top (head
+  **`68dcf16`**): `prepare` copies only `Cargo.toml horizon-mod.toml src assets data
+  tools .cargo`, and the branch README must equal the port's or the hosted package
+  differs from the delivered one (slice 33's recorded trap). **CONTENT.md stays
+  uncarried** (slice-28 owner decision).
+- Source-map row `fluxnetworks` -> repo `SonarSonic/Flux-Networks`; the jar-read licence
+  is MIT (the source map says "read mods.toml at import").
+- Upstream re-derived at the gate (below).
+
+### Upstream model (repo; analysis, clean-room rewrite)
+
+Repo `SonarSonic/Flux-Networks` 1.21 @ `ea8b6e0cf708098ab2f02bf5c3d5c1f0ed2a1f5f`
+(shallow clone this slice, deleted after the gate):
+
+| File:line | Behaviour |
+|---|---|
+| `FluxConfig.java:226-230` | `[blacklist] itemBlackListStrings`, default `[""]`; comment "A blacklist for items which wireless charging shouldn't charge to" |
+| `FluxConfig.java:273` | `Server.load()` calls `EnergyUtils.reloadBlacklist(blockList, itemList)` on every load/reload |
+| `EnergyUtils.java:64-92` | `reloadBlacklist` clears both sets, skips null/empty strings, adds only ids that resolve |
+| `EnergyUtils.java:116-130` | `getConnector(ItemStack)`: null for a null/empty stack, **null when `ITEM_BLACKLIST.contains(stack.getItem())`**, else the first connector whose `hasCapability` matches |
+| `FluxControllerHandler.java:180` | the wireless `WirelessHandler.chargeItems` skips the stack when the validator fails **or `getConnector(stack) == null`** - a listed item is never charged |
+
+The port implements exactly this rule (`parse_blacklist_config` in `runtime.rs`, the
+sampling/sending glue in `lib.rs`).
+
+### What changed (harness only, no product bytes)
+
+| File | Change |
+|---|---|
+| `tools/e2e.sh` | IB1's SELFTEST block gained a named family branch (below); no other phase moved |
+
+```sh
+if [ "$SELFTEST" = "item-blacklist" ]; then
+    echo "  SELFTEST(item-blacklist): expecting the item-blacklisted held basic to have gained FE (this must fail)"
+    [ "$ib1_after" != 0 ] || fail "SELFTEST inverted-item-blacklist: the listed held basic gained exactly 0 FE while sourceJ/plugJ/controllerJ stayed put, as it should (selftest: must fail)"
+fi
+```
+
+No `src/` change: the rule and its unit tests exist since slice 10, and IB1/IB2 already
+observed it - what was missing is a named inversion that can reach it, because the
+generic `SELFTEST=1` leg flips at the slice-2 stone base (line order) and never reaches
+IB1. The `fail` helper appends `(selftest, must fail)` only for `SELFTEST=1`, so the
+family message carries the family marker itself (the SAB precedent).
+
+### TDD red then green (hosted)
+
+Two runs on the prepared branch, both `workflow_dispatch` at head `68dcf16`, conclusion
+success (ladder + default e2e + inverted leg green as a workflow):
+
+| Run | Input | Verdict |
+|---|---|---|
+| **50087385702** (red first) | `selftest_name=item-blacklist` | default leg **PASS + EXIT:0**; the family inverted leg **FAIL + EXIT:1** at `FAIL: SELFTEST inverted-item-blacklist: the listed held basic gained exactly 0 FE while sourceJ/plugJ/controllerJ stayed put, as it should (selftest: must fail)` |
+| **50096214965** (green) | `selftest_name=1` | default leg **PASS + EXIT:0**; the generic inverted leg **FAIL + EXIT:1** at `FAIL: SELFTEST inverted-networkscap-first: the first join read network 901 under maximumPerPlayer=1, as it should (selftest, must fail)` |
+
+The family run is the fail-capability proof for this assertion: the same `ib1_after != 0`
+check that would catch a charging leak is exactly what fails under the inversion, and the
+workflow requires that marker before it accepts the inverted leg.
+
+### Ladder (both runs; logs in `../_shared/evidence/github-actions-probes/fluxnetworks/run-<id>/`)
+
+| Step | Result |
+|---|---|
+| fmt | `EXIT:0` |
+| clippy | `EXIT:0`, 0 warnings |
+| unit tests | `EXIT:0`, **128 passed**, 0 failed |
+| native build | `EXIT:0`, `native-7ec3f5b-988e09641979 built and selected for its instance.` |
+| package x2 | both `EXIT:0`; byte-identical, `c4bbce4c…`, 223,382 B |
+| check | `EXIT:0` |
+| fits | `7ec3f5b  made for`, `EXIT:0` |
+| e2e | `PASS` + `EXIT:0` |
+| inverted SELFTEST | `FAIL` + `EXIT:1` |
+
+### In-game proof (IB1/IB2, verbatim from 50087385702's default leg)
+
+```
+  LISTED: held 0 -> 0 FE; sourceJ 16000000 -> 16000000 FE; plugJ 0 -> 0 FE; controllerJ 0 -> 0 FE
+  UNLISTED: held +200000 FE; sourceJ lost 1000000 FE; settled plugJ+controllerJ delta 800000 FE
+ITEMBLACKLIST: with fluxnetworks:basic_flux_storage on itemBlackListStrings (reloaded mid-run), the joined controller's held basic gained exactly 0 FE (sourceJ/plugJ/controllerJ unmoved, wants 0, all parsed); removing it from the list (reloaded again) charged the same rig at the proved whole-20000-insert rate with sourceJ's loss exact
+```
+
+200,000 FE is ten whole 20,000-FE inserts, and `sourceJ lost 1,000,000 = 200,000 gained +
+800,000 settled` exactly; the controller line parsed `wants 0` while listed. The rig is
+network **77**, the charging rig (its controller at 11,100,20): the tail's "7001" names
+the security rig, which has no charging source. The semantic is identical - the player's
+wireless network must be the joined controller's network.
+
+### Coverage (slice 9's row, resolved)
+
+| Family | State | Where |
+|---|---|---|
+| item blacklist gates wireless charging | **tested** | IB1: joined held basic exactly 0 FE while listed (sourceJ/plugJ/controllerJ unmoved, `wants 0` parsed); IB2: unlisted again charges ten whole 20,000 inserts with sourceJ's loss exact |
+| the 0-FE read is fail-capable under a named family | **tested** | run 50087385702 with `SELFTEST=item-blacklist`: FAIL + `EXIT:1` with the required marker |
+
+### Upstream defect check
+
+None found: `getConnector(ItemStack)` returning null for a listed item and the wireless
+handler skipping it is upstream's own rule, kept faithfully and now observed.
+
+### Deviations
+
+1. **Evidence-only, no version**: the product already implemented the gate; only the
+   named in-game inversion was missing (the campaign rule for such a slice).
+2. **The rig is network 77, not 7001** (above).
+3. **Read-open limit**: 1 frame was read-open; the tool returns raw image data this
+   agent cannot visually interpret, so no positive visual claim is made. Instead every
+   frame's manifest sha256 was cross-checked against the harness-printed hash as text -
+   **15/15 in each run** (the family run's artifact holds the inverted leg's later
+   breakkeep captures, matched against `e2e-selftest.log`).
+
+### Changelog
+
+None - evidence-only: no product change, no version.
+
+### Package
+
+Unchanged: `fluxnetworks.hmod` **223,382 B**, sha256
+`c4bbce4cc43b7ff64c817ec8f2470f07d6d8df1a40341d08a817b4616520cb85`, version inside
+**0.2.29**, 135 entries, no packed `Cargo.lock`. Both hosted runs built it twice
+byte-identical (`HOSTED_MANIFEST_SHA256` = `PACKAGE_SHA256` = the delivered sha,
+`HOSTED_CHECK_EXIT=0`, `HOSTED_FITS_EXIT=0`) and `gh-slice.sh mirror` deployed those exact
+bytes to the port root; `verify-sdk-package.py fluxnetworks` 1/1 on the final tree.
+
+Visual: screenshots read-open 1 frame(s), sha256 7d9b743277344355503fe29c017dedcd257a740c6c05795e09ab78f9fd5f0e79, verdict recorded (no positive visual claim: the read tool returns raw image data this agent cannot visually interpret; every frame's manifest sha256 was instead cross-checked against the harness-printed hash as text, 15/15 in each run), PNGs deleted
+
+CI: backend=github (ROUTE_DECISION backend=github kind=full runner_label=ubuntu-24.04); single backend: no other backend tried
+
+Skills: superpowers/using-superpowers, writing-plans, test-driven-development, systematic-debugging, verification-before-completion; BeautifulRust/rust-best-practices
+
+## Next slice
+
+The wireless setting's mode-only branch, observed in game (slice 32 coverage row
+`the mode-only branch in game | not observed | unit only`): on the owner's private
+network 7001, a non-member LAN guest's enabling set (`wireless 7001 3`) is refused and
+changes nothing (already observed), but the same guest's non-enabling set
+(`wireless 7001 0`, no ENABLE bit) stores the mode and keeps the network - in game the
+reply parses `Wireless charging mode set to 0; network 7001 kept.` and the
+`wireless.tsv` line reads `7001/0`, while a byte-identical-store check for the enabling
+refusal stays the differential. Fits `machines` (the WLS1 rig and store parser, no new
+surface). In game: the guest store line `7001/0` parsed after the mode-only set, against
+the unchanged store after the enabling refusal; a `SELFTEST=wireless-mode-only` family
+inversion flips it.
+
+## Slice 35 - the wireless setting's mode-only branch, observed in game (evidence-only, still 0.2.29)
+
+**Pin:** Horizon `7ec3f5b46c2cd06bff377e8080bffef3e7edff19` + horizon-mixins
+`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`, launcher 0.2.110, `package_format` 6,
+`content_api` "0.2". **Version stays 0.2.29**: evidence-only (a harness phase and its
+named family inversion, no `src/` change), so the delivered package is unchanged
+(`223,382 B`, sha256 `c4bbce4cc43b7ff64c817ec8f2470f07d6d8df1a40341d08a817b4616520cb85`)
+and both hosted runs rebuilt it twice byte-identical and deployed the same sha.
+Class `content`, tier `machines`, licence MIT rank 0. No publishing in this slice.
+
+The scoped goal, verbatim from the previous tail `## Next slice`:
+
+> The wireless setting's mode-only branch, observed in game (slice 32 coverage row
+> `the mode-only branch in game | not observed | unit only`): on the owner's private
+> network 7001, a non-member LAN guest's enabling set (`wireless 7001 3`) is refused and
+> changes nothing (already observed), but the same guest's non-enabling set
+> (`wireless 7001 0`, no ENABLE bit) stores the mode and keeps the network - in game the
+> reply parses `Wireless charging mode set to 0; network 7001 kept.` and the
+> `wireless.tsv` line reads `7001/0`, while a byte-identical-store check for the enabling
+> refusal stays the differential. Fits `machines` (the WLS1 rig and store parser, no new
+> surface). In game: the guest store line `7001/0` parsed after the mode-only set, against
+> the unchanged store after the enabling refusal; a `SELFTEST=wireless-mode-only` family
+> inversion flips it.
+
+### Gate first (cites, before any edit)
+
+- `licence-gate.py fluxnetworks` -> `fluxnetworks: MIT  status=ported -> dispatchable`
+  (exit 0); `dispatch-gate.py fluxnetworks` -> `fluxnetworks: licence -> MIT: ok` and
+  `fluxnetworks: registry -> OURS on main (status=ported): publish an Update, never an
+  Add` (exit 0).
+- The brief `var/migration/brief-slice-fluxnetworks-topup.md` was refreshed to this
+  slice and passes `python3 ports/tools/check-skills.py --brief …` (`SKILLS GATE: PASS`,
+  exit 0).
+- Manifest re-measured before the edit: `version = "0.2.29"`, `horizon = 7ec3f5b…`,
+  `mixins = e59da90…`, `game = "26.3"`. Delivered package **223,382 B**,
+  sha256 `c4bbce4c…cb85`.
+- Registry state from `gh` before acting: `main` entry head **0.2.26**; PR **#2706**
+  `Update fluxnetworks 0.2.29` **OPEN** (`state OPEN`, `mergedAt: null`, head
+  `submit/fluxnetworks-0.2.27`) carrying 0.2.27, 0.2.28 and 0.2.29; **0.2.30 unused**.
+  No PR is opened or touched by this job.
+- Author repo `AdLf0208/flux_networks`, branch `test/github-actions-fluxnetworks`:
+  `gh-slice.sh prepare` rewrote it from `main` (head `52ae185`), then the port's
+  `README.md` (packed - the branch copy must equal the port's or the hosted package
+  differs from the delivered one, slice 33's trap) and `notes.md` were pushed on top
+  (head **`fc094345`**). **CONTENT.md stays uncarried** (slice-28 owner decision).
+- Upstream re-derived at the gate (below).
+
+### Upstream model (repo; analysis, clean-room rewrite)
+
+`SonarSonic/Flux-Networks` `1.21` @ `ea8b6e0cf708098ab2f02bf5c3d5c1f0ed2a1f5f`
+(shallow clone this slice, deleted after the gate), `Messages.java:649-677`
+(`onWirelessMode`):
+
+| Line | Behaviour |
+|---|---|
+| `:660-661` | `reject = network.isValid() && (checkTokenFailed(token, p, network) || network.getMemberByUUID(p.getUUID()) == null)` |
+| `:662-665` | reject **and** `ENABLE_WIRELESS` activated -> `response(token, 0, RESPONSE_REJECT, p)`: nothing stored |
+| `:666-669` | reject **without** the ENABLE bit -> `fp.setWirelessMode(wirelessMode); syncCapability(p)`: the mode is stored, the network is untouched |
+| `:670-673` | accepted -> both `setWirelessMode` and `setWirelessNetwork` |
+
+The product already implements exactly this (`runtime::change_wireless` ->
+`WirelessChange::{Applied,ModeOnly,Refused}`, slice 32, pinned by
+`a_rejected_wireless_set_keeps_the_network`); this slice observes it in game and adds no
+`src/` change.
+
+### What changed (harness only, no product bytes)
+
+| File | Change |
+|---|---|
+| `tools/e2e.sh` | **WLS2** after SAB1 (the guest is a non-member again there, and its store line still reads `7001/3` from WLS1's grant): the enabling set refused with the store sha byte-identical, then the mode-only set with its exact reply and parsed `7001/0` line; a `SELFTEST=wireless-mode-only` family inversion |
+
+```sh
+echo "== WLS2: a non-member's non-enabling wireless set stores the mode and keeps the network =="
+wls2_sha_b=$(wls_sha)
+wls2_denied_b=$(guest_line_count "Access denied: No permission")
+gsay "fluxnetworks wireless 7001 3"
+guest_new_text "Access denied: No permission" "$wls2_denied_b"
+wls2_sha_refused=$(wls_sha)
+[ "$wls2_sha_refused" = "$wls2_sha_b" ] || fail "the refused enabling wireless set changed the store ..."
+wls2_mode_b=$(guest_line_count "Wireless charging mode set to 0; network 7001 kept.")
+gsay "fluxnetworks wireless 7001 0"
+guest_new_text "Wireless charging mode set to 0; network 7001 kept." "$wls2_mode_b"
+wls2_line=$(awk -F'\t' -v u="$so_guest_uuid" '$1==u {print $2"/"$3}' "$(wls_store_path)")
+[ "$wls2_line" = "7001/0" ] || fail "the non-member's mode-only set did not store 7001/0 ..."
+if [ "$SELFTEST" = "wireless-mode-only" ]; then
+    [ "$wls2_line" != "7001/0" ] || fail "SELFTEST inverted-wireless-mode-only: ... (selftest: must fail)"
+fi
+```
+
+### TDD red then green (hosted)
+
+Two runs on the prepared branch, both `workflow_dispatch` at head `fc094345`:
+
+| Run | Input | Verdict |
+|---|---|---|
+| **50109632740** (red first) | `selftest_name=wireless-mode-only` | default leg **PASS + EXIT:0**; the family inverted leg **FAIL + EXIT:1** at `FAIL: SELFTEST inverted-wireless-mode-only: the non-member's non-enabling wireless set stored 7001/0 with network 7001 kept, as it should (selftest: must fail)` |
+| **50120259062** (green) | `selftest_name=1` | default leg **PASS + EXIT:0**; the generic inverted leg **FAIL + EXIT:1** at `FAIL: SELFTEST inverted-networkscap-first: the first join read network 901 under maximumPerPlayer=1, as it should (selftest, must fail)` |
+
+The family run is the fail-capability proof for this assertion: the same `7001/0` check
+that would catch a lost mode or a dropped network is exactly what fails under the
+inversion, and the workflow requires the `(selftest: must fail)` marker before it
+accepts the inverted leg.
+
+### Ladder (both runs; logs in `../_shared/evidence/github-actions-probes/fluxnetworks/run-<id>/`)
+
+| Step | Result |
+|---|---|
+| fmt | `EXIT:0` |
+| clippy | `EXIT:0`, 0 warnings |
+| unit tests | `EXIT:0`, **128 passed**, 0 failed |
+| native build | `EXIT:0`, `native-7ec3f5b-988e09641979 built and selected for its instance.` |
+| package x2 | both `EXIT:0`; `BUILD1_SHA256 = BUILD2_SHA256 = c4bbce4c…`, `BUILD_CMP=identical`, 223,382 B |
+| check | `EXIT:0` |
+| fits | `7ec3f5b  made for`, `EXIT:0` |
+| e2e | `PASS` + `EXIT:0` |
+| inverted SELFTEST | `FAIL` + `EXIT:1` |
+
+### In-game proof (WLS2, verbatim from 50109632740's default leg)
+
+```
+WIRELESS-MODE-ONLY: on the owner's private network 7001 a non-member guest's enabling set was refused with the wireless store byte-identical (1a040889bb2247151cdd8ae96ad262de9c0eb42b7abacad6b5a8aaf25c5b5505), then the same guest's non-enabling set (mode 0) answered exactly 'Wireless charging mode set to 0; network 7001 kept.' and its wireless.tsv line parsed 7001/0
+```
+
+The generic run repeated it on the same bytes with its own world (store sha
+`0671da77…ab2`, the file holds random player UUIDs so the sha differs per world while
+the parsed line is the same `7001/0`).
+
+### Coverage (slice 32's row, resolved)
+
+| Family | State | Where |
+|---|---|---|
+| the mode-only branch in game | **tested** | WLS2: a non-member's `wireless 7001 0` stored `7001/0` and answered `Wireless charging mode set to 0; network 7001 kept.` |
+| the enabling refusal is the differential | **tested** | WLS2: `wireless 7001 3` refused exact with the store sha byte-identical right before it |
+| the 7001/0 read is fail-capable under a named family | **tested** | run 50109632740 with `SELFTEST=wireless-mode-only`: FAIL + `EXIT:1` with the required marker |
+
+### Upstream defect check
+
+None found: the mode-only branch (`Messages.java:666-669`) is upstream's own rule, kept
+faithfully and now observed.
+
+### Deviations
+
+1. **Evidence-only, no version**: the product already implemented the branch; only the
+   in-game observation and its named inversion were missing.
+2. **Placement after SAB1**: the mode-only branch needs a stored network to keep, and the
+   guest's line (`7001/3`) exists only after WLS1's grant; SAB1 then drops the membership
+   again, so WLS2 repeats the enabling refusal in that same non-member window to keep the
+   differential back to back.
+3. **Read-open limit**: 2 frames were read-open; the tool returns raw image data this
+   agent cannot visually interpret, so no positive visual claim is made. Instead every
+   frame's manifest sha256 was cross-checked against the harness-printed hash as text -
+   13/13 arm frames against the default leg's `FACEFRAMES`/`ARMFRAMES` lines and 2/2
+   breakkeep frames against the inverted leg's later captures (the files are overwritten
+   by the last run).
+
+### Changelog
+
+None - evidence-only: no product change, no version.
+
+### Package
+
+Unchanged: `fluxnetworks.hmod` **223,382 B**, sha256
+`c4bbce4cc43b7ff64c817ec8f2470f07d6d8df1a40341d08a817b4616520cb85`, version inside
+**0.2.29**, 135 entries, no packed `Cargo.lock`. Both hosted runs built it twice
+byte-identical (`HOSTED_MANIFEST_SHA256` = `PACKAGE_SHA256` = the delivered sha,
+`HOSTED_CHECK_EXIT=0`, `HOSTED_FITS_EXIT=0`) and `gh-slice.sh mirror` deployed those exact
+bytes to the port root; `verify-sdk-package.py fluxnetworks` 1/1 on the final tree.
+
+Visual: screenshots read-open 2 frame(s), sha256 b88acabd10ea8beb8b14c9f7d4689901c8be8058967e2f326b5a273d415d11db (breakkeep-restored), 552b456bc9b282f5eb3890fc2bc739edc0e2cb110302e3cd73ace4db509ef2b0 (breakkeep-empty), verdict recorded (the two frames differ exactly as the parsed restored/empty states do; no positive visual claim: the read tool returns raw image data this agent cannot visually interpret, so every frame's manifest sha256 was cross-checked against the harness-printed hash as text, 15/15), PNGs deleted
+
+CI: backend=github (ROUTE_DECISION backend=github kind=full runner_label=ubuntu-24.04); single backend: no other backend tried
+
+Skills: superpowers/using-superpowers, writing-plans, test-driven-development, systematic-debugging, verification-before-completion; BeautifulRust/rust-best-practices
+
+## Next slice
+
+Off-hand wireless charging, observed in game (coverage row `off-hand charging |
+unit-tested path, not observed in game`, notes slice 6): the send loop handles the
+off-hand `PlayerSlot` (-106) but no leg activates the OFF_HAND bit. Join the player with
+`wireless 7001 5` (ENABLE|OFF_HAND) holding a chargeable basic storage in the off hand
+beside the joined controller's rig and assert the off-hand stack gains whole 20,000 FE
+inserts (parsed payload) while the selected stack stays at 0; then `wireless 7001 1`
+(ENABLE only) and assert the same off-hand stack gains nothing. Fits `machines` (the
+existing wireless rig and slot classes - no new surface). In game: the off-hand stack's
+parsed payload energy > 0 under mode 5 and unchanged under mode 1, with the controller's
+buffers conserved; a `SELFTEST=wireless-offhand` family inversion flips the gain.
+
+## Slice 36 - off-hand wireless charging: the OFF_HAND bit is load-bearing (evidence-only, still 0.2.29)
+
+**Pin:** Horizon `7ec3f5b46c2cd06bff377e8080bffef3e7edff19` + horizon-mixins
+`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`, launcher 0.2.110, `package_format` 6,
+`content_api` "0.2". **Version stays 0.2.29**: evidence-only (a harness phase and its named
+family inversion, no `src/` change), so the delivered package is unchanged (`223,382 B`,
+sha256 `c4bbce4cc43b7ff64c817ec8f2470f07d6d8df1a40341d08a817b4616520cb85`) and both hosted
+runs rebuilt it twice byte-identical and deployed the same sha. Class `content`, tier
+`machines` (`horizon/docs/modpacks.md`: block entities, capabilities, ticks - here the
+existing controller/wireless rig), licence MIT rank 0. No publishing in this slice.
+
+The scoped goal, verbatim from the previous tail `## Next slice`:
+
+> Off-hand wireless charging, observed in game (coverage row `off-hand charging |
+> unit-tested path, not observed in game`, notes slice 6): the send loop handles the
+> off-hand `PlayerSlot` (-106) but no leg activates the OFF_HAND bit. Join the player with
+> `wireless 7001 5` (ENABLE|OFF_HAND) holding a chargeable basic storage in the off hand
+> beside the joined controller's rig and assert the off-hand stack gains whole 20,000 FE
+> inserts (parsed payload) while the selected stack stays at 0; then `wireless 7001 1`
+> (ENABLE only) and assert the same off-hand stack gains nothing. Fits `machines` (the
+> existing wireless rig and slot classes - no new surface). In game: the off-hand stack's
+> parsed payload energy > 0 under mode 5 and unchanged under mode 1, with the controller's
+> buffers conserved; a `SELFTEST=wireless-offhand` family inversion flips the gain.
+
+### Gate first (cites, before any edit)
+
+- `licence-gate.py fluxnetworks` -> `fluxnetworks: MIT  status=ported -> dispatchable`
+  (exit 0); `dispatch-gate.py fluxnetworks` -> `fluxnetworks: licence -> MIT: ok` and
+  `fluxnetworks: registry -> OURS on main (status=ported): publish an Update, never an
+  Add` (exit 0).
+- The brief `var/migration/brief-slice-fluxnetworks-topup.md` was refreshed to this slice
+  and passes `python3 ports/tools/check-skills.py --brief …` (`SKILLS GATE: PASS`, exit 0).
+- Manifest re-measured before the edit: `version = "0.2.29"`, `horizon = 7ec3f5b…`,
+  `mixins = e59da90…`, `game = "26.3"`. Delivered package **223,382 B**,
+  sha256 `c4bbce4c…cb85`.
+- Registry state from `gh` before acting: `main` entry head **0.2.29** (the retained PR is
+  merged), **no open fluxnetworks PR** (`gh pr list --search fluxnetworks --state open`
+  -> `[]`); **0.2.30 unused**. No PR is opened or touched by this job.
+- Author repo `AdLf0208/flux_networks`, branch `test/github-actions-fluxnetworks`:
+  `gh-slice.sh prepare` rewrote it from `main` at pin bytes (`BRANCH_SHA=c1b4595`), then the
+  port's `README.md` was pushed on top (`6dbf21c`) because the branch copy differed from
+  the packed one (main's README was stale; relative to a package the README is packed, so
+  hosted bytes would not have matched the delivered sha). `notes.md` on the branch is the
+  pre-slice copy; `RECEIPT.md` stays as main has it; `CONTENT.md` stays uncarried (the
+  slice-28 owner decision).
+- Rig correction, measured: the tail names `wireless 7001`, but network 7001 is the
+  security rig's herculean storage at 23,100,18 - a storage with no charging buffer. The
+  charging controller is controllerJ at 11,100,20 on network 77 (the WC/WS rig), so WLS3
+  joins **77**. The WLS2 store line `7001/3` is untouched.
+
+### Upstream model (repo; analysis, clean-room rewrite)
+
+`SonarSonic/Flux-Networks` `1.21` @ `ea8b6e0cf708098ab2f02bf5c3d5c1f0ed2a1f5f`
+(shallow clone at the gate, deleted after the findings were recorded):
+
+| File | Behaviour |
+|---|---|
+| `api/network/WirelessType.java` | ordinals are the bits: ENABLE 1, MAIN_HAND 2, OFF_HAND 4, HOT_BAR 8, ARMOR 16, CURIOS 32, INVENTORY 64 (`isActivated` always false for INVENTORY) |
+| `common/device/FluxControllerHandler.java` `updatePlayers` | after the ENABLE check, `(mode & ~ENABLE) == 0` continues (no handler at all); the off hand is `new WirelessHandler(inventory.offhand, NOT_EMPTY)` added only when OFF_HAND is on; order main, off, hotbar, armor, curios |
+
+So mode 5 (ENABLE|OFF_HAND) charges the off-hand stack only, and mode 1 (ENABLE only)
+charges nothing. The port already models it (`runtime::wireless_player_slots`,
+`WirelessSlot::OffHand`, `WirelessSetting::charges`, unit tests); no `src/` change.
+
+### What changed (harness only, no product bytes)
+
+| File | Change |
+|---|---|
+| `tools/e2e.sh` | **WLS3** after WS3 on the network-77 rig: clears and places a fresh basic in the selected hotbar.0 and in the off hand, `wireless 77 5` (the off-hand stack must gain whole 20,000 FE inserts, the selected stack exactly 0, sourceJ's loss exact), then `wireless 77 1` (the same off-hand stack must gain nothing over 80 ticks with sourceJ/controllerJ unmoved), and a `SELFTEST=wireless-offhand` inversion of the mode-5 gain |
+
+### TDD red then green (hosted)
+
+Two `workflow_dispatch` runs on branch `test/github-actions-fluxnetworks` @ `6dbf21c`,
+`ROUTE_DECISION backend=github kind=full runner_label=ubuntu-24.04` (route at dispatch:
+GH active 33 >= limit 20, so the run queued on GitHub; no other backend was tried):
+
+| Run | Input | Verdict |
+|---|---|---|
+| **50141367878** (red first) | `selftest_name=wireless-offhand` | default leg **PASS + EXIT:0**; the family inverted leg **FAIL + EXIT:1** at `FAIL: SELFTEST inverted-wireless-offhand: the off-hand stack gained 220000 FE under ENABLE|OFF_HAND, as it should (selftest: must fail)` |
+| **50150678945** (green) | `selftest_name=1` | default leg **PASS + EXIT:0**; the generic inverted leg **FAIL + EXIT:1** at `FAIL: SELFTEST inverted-networkscap-first: the first join read network 901 under maximumPerPlayer=1, as it should (selftest, must fail)` |
+
+The family run is the fail-capability proof: the same mode-5 gain check that would catch
+a lost off-hand send is exactly what fails under the inversion, and the workflow requires
+the `(selftest: must fail)` marker before it accepts the inverted leg.
+
+### Ladder (both runs; logs in `../_shared/evidence/github-actions-probes/fluxnetworks/run-<id>/`)
+
+| Step | Result |
+|---|---|
+| fmt | `EXIT:0` |
+| clippy | `EXIT:0`, 0 warnings |
+| unit tests | `EXIT:0`, **128 passed**, 0 failed |
+| native build | `EXIT:0` |
+| package x2 | both `EXIT:0`; `BUILD1_SHA256 = BUILD2_SHA256 = c4bbce4c…`, `BUILD_CMP=identical`, 223,382 B |
+| check | `EXIT:0` |
+| fits | `7ec3f5b  made for`, `EXIT:0` |
+| e2e | `PASS` + `EXIT:0` |
+| inverted SELFTEST | `FAIL` + `EXIT:1` |
+
+### In-game proof (WLS3, verbatim from 50150678945's default leg)
+
+```
+  selected slot 0 starts at 0 FE; off-hand slot -106 starts at 0 FE
+  OFF_HAND: slot-106 +220000 FE (0 -> 220000); selected slot0 +0 FE (0 -> 0); sourceJ lost 220000 FE; settled delta 0 FE
+  ENABLE only: off-hand 220000 -> 220000 FE; sourceJ 14140000 -> 14140000 FE; controllerJ 800000 -> 800000 FE
+OFFHAND-WIRELESS: with ENABLE|OFF_HAND the off-hand stack gained whole 20000 FE inserts while the selected stack stayed exactly 0 and sourceJ's loss was exact; with ENABLE only the same off-hand stack gained nothing over a measured window and sourceJ/controllerJ did not move
+```
+
+220,000 FE is eleven whole 20,000-FE inserts; the settled plug/controller delta was 0, so
+sourceJ's 220,000 loss equals the stack gain exactly. Under mode 1 the same stack stood at
+220,000 FE for the 80-tick window while sourceJ stayed 14,140,000 and controllerJ
+800,000. The family run repeated both legs on its own world before failing at the
+inversion.
+
+### Coverage (slice 6's off-hand row, resolved)
+
+| Family | State | Where |
+|---|---|---|
+| off-hand charging under OFF_HAND | **tested** | WLS3: mode 5, off-hand stack +220,000 FE parsed by `equipment.offhand`, sourceJ loss exact |
+| selected stack is not charged by OFF_HAND | **tested** | WLS3: selected hotbar.0 +0 FE |
+| ENABLE-only charges nothing (differential) | **tested** | WLS3: mode 1, off-hand 220,000 -> 220,000, sourceJ/controllerJ unmoved |
+| the mode-5 gain assertion is fail-capable | **tested** | run 50141367878 `SELFTEST=wireless-offhand`: FAIL + `EXIT:1` with the required marker |
+| curios slots | `blocked(no-curio-surface)` | unchanged row |
+
+### Upstream defect check
+
+None found: the OFF_HAND handler and the no-bit-beyond-ENABLE early continue are
+upstream's own rules, kept faithfully and now observed.
+
+### Deviations
+
+1. **Evidence-only, no version**: the product already implemented the off-hand send; the
+   missing parts were the in-game observation of the bit as load-bearing and its named
+   inversion.
+2. **The rig is network 77, not 7001** (gate correction above): the charging controller is
+   on 77; 7001's device is a storage.
+3. **Read-open**: 4 exported frames were read-open (the restored/empty breakkeep pair and
+   the armed/disarmed east-arm pair); the verdict is recorded below. The remaining frames
+   of both runs stay in their `shots-manifest.txt` as hashes and were not individually
+   opened (each read returns a full frame; the four carry the differentials the e2e
+   asserts).
+
+### Changelog
+
+None - evidence-only: no product change, no version.
+
+### Package
+
+Unchanged: `fluxnetworks.hmod` **223,382 B**, sha256
+`c4bbce4cc43b7ff64c817ec8f2470f07d6d8df1a40341d08a817b4616520cb85`, version inside
+**0.2.29**, 135 entries, no packed `Cargo.lock`. Both hosted runs built it twice
+byte-identical (`BUILD1_SHA256` = `BUILD2_SHA256` = the delivered sha,
+`CHECK_EXIT=0`, `FITS_EXIT=0`) and `gh-slice.sh mirror` deployed those exact bytes to the
+port root; `verify-sdk-package.py fluxnetworks` 1/1 on the final tree.
+
+Visual: screenshots read-open 4 frame(s), sha256 210dfc0d880e4b79647bb19f77042d8f06b19a4113d9510b401c0066f54df2cd (breakkeep-restored), 416876871cc02aa4bfc79efacbeec31aaabfdc5b3bd453e1caef2a362a404b29 (breakkeep-empty), fc78ed631d00628b81800e4ed5a78b68e883a65ed80b0ac294d0384d470bf0b3 (arm-east-true), 0ddee0bf843007ac0897355ea4b9ede9b7c5536b872db9c05fdc2bf0851fad52 (arm-east-disarmed), verdict recorded (restored shows the placed herculean storage where empty shows air; armed shows the east arm where disarmed shows only the centre box), PNGs deleted
+
+CI: backend=github (ROUTE_DECISION backend=github kind=full runner_label=ubuntu-24.04 runs=50141367878,50150678945); single backend: no other backend tried
+
+Skills: superpowers/using-superpowers, writing-plans, test-driven-development, systematic-debugging, verification-before-completion; BeautifulRust/rust-best-practices
+
+## Next slice
+
+Wireless sends counted into the controller's `out=` statistic, observed in game
+(slice-27 coverage row `wireless sends counted into energyOutput | unit-tested path,
+not isolated in game`): the STATISTICS window has no wireless activity, so
+`note_output`'s fold has only a unit test. On the network-77 charging rig, read the
+controller line's parsed `out=` before a charge window, charge a held basic under
+`wireless 77 5` with the window open, then read it after: the `out=` delta must equal
+the parsed stack gain (whole 20,000 FE inserts) within the window's averaging rule,
+against a control window with no charging where `out=` does not move. Fits `machines`
+(the existing statistics and wireless rigs, no new surface). In game: `stats out=`
+delta > 0 and equal to the gain after charging, 0 on the control window; a
+`SELFTEST=wireless-stats` family inversion flips the delta assertion.
+
+## Slice 37 - the controller's out= statistic counts its wireless sends (evidence-only, still 0.2.29)
+
+**Pin:** Horizon `7ec3f5b46c2cd06bff377e8080bffef3e7edff19` + horizon-mixins
+`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`, launcher 0.2.110, `package_format` 6,
+`content_api` "0.2". **Version stays 0.2.29**: evidence-only (a harness phase and its named
+family inversion, no `src/` change), so the delivered package is unchanged (`223,382 B`,
+sha256 `c4bbce4cc43b7ff64c817ec8f2470f07d6d8df1a40341d08a817b4616520cb85`) and both hosted
+runs rebuilt it twice byte-identical and deployed the same sha. Class `content`, tier
+`machines` (`horizon/docs/modpacks.md`: block entities, capabilities, ticks - here the existing
+statistics and wireless rigs), licence MIT rank 0. No publishing in this slice.
+
+The scoped goal, verbatim from the previous tail `## Next slice`:
+
+> Wireless sends counted into the controller's `out=` statistic, observed in game
+> (slice-27 coverage row `wireless sends counted into energyOutput | unit-tested path,
+> not isolated in game`): the STATISTICS window has no wireless activity, so
+> `note_output`'s fold has only a unit test. On the network-77 charging rig, read the
+> controller line's parsed `out=` before a charge window, charge a held basic under
+> `wireless 77 5` with the window open, then read it after: the `out=` delta must equal
+> the parsed stack gain (whole 20,000 FE inserts) within the window's averaging rule,
+> against a control window with no charging where `out=` does not move. Fits `machines`
+> (the existing statistics and wireless rigs, no new surface). In game: `stats out=`
+> delta > 0 and equal to the gain after charging, 0 on the control window; a
+> `SELFTEST=wireless-stats` family inversion flips the delta assertion.
+
+### Gate first (cites, before any edit)
+
+- `licence-gate.py fluxnetworks` -> `fluxnetworks: MIT  status=ported -> dispatchable`
+  (exit 0); `dispatch-gate.py fluxnetworks` -> `fluxnetworks: licence -> MIT: ok` and
+  `fluxnetworks: registry -> OURS on main (status=ported): publish an Update, never an
+  Add` (exit 0).
+- The brief `var/migration/brief-slice-fluxnetworks-topup.md` was refreshed to this slice
+  and passes `python3 ports/tools/check-skills.py --brief ...` (`SKILLS GATE: PASS`, exit 0).
+- Manifest re-measured before the edit: `version = "0.2.29"`, `horizon = 7ec3f5b...`,
+  `mixins = e59da90...`, `game = "26.3"`. Delivered package **223,382 B**,
+  sha256 `c4bbce4c...cb85` (version inside 0.2.29).
+- Registry state from `gh` before acting: `main` entry head **0.2.29**, **no open
+  fluxnetworks PR** (`gh pr list --search fluxnetworks --state open` -> `[]`); **0.2.30
+  unused**. No PR is opened or touched by this job.
+- Author repo `AdLf0208/flux_networks`, branch `test/github-actions-fluxnetworks`:
+  `gh-slice.sh prepare` rewrote it from `main` (`cf07006`) and the port's `README.md` was
+  pushed on top (`1b1a111`) because main's README differs from the packed one (README is
+  packed, so hosted bytes would not have matched the delivered sha otherwise). `RECEIPT.md`
+  stays as main has it; `CONTENT.md` stays uncarried (the slice-28 owner decision);
+  `notes.md` on the branch is the pre-slice copy.
+- Upstream re-derived at this gate (not trusted from the notes): `SonarSonic/Flux-Networks`
+  `1.21` @ `ea8b6e0cf708098ab2f02bf5c3d5c1f0ed2a1f5f` (the same commit the earlier gates
+  read), shallow clone, deleted after the findings.
+
+### Upstream model (repo; analysis, clean-room rewrite)
+
+| File | Behaviour |
+|---|---|
+| `common/connection/NetworkStatistics.java` `weakTick`/`weakerTick` | every 5 ticks a non-storage plug's `getTransferChange()` adds to `energyInput4` and a non-storage point's is subtracted from `energyOutput4`; every 20 ticks `energyInput = energyInput4 / 4`, `energyOutput = energyOutput4 / 4` (FE/t) and the accumulators reset |
+| `common/device/FluxControllerHandler.java` `onCycleEnd` | `mBuffer += mChange = -sendToConsumers(min(mBuffer, getLimit()))` - the controller is a logical point whose change is the negative of what it sent, so its wireless sends land in `energyOutput4` exactly as a point's push does |
+
+The port already models the fold (`note_output` -> `NetworkStatistics::record_output`,
+unit test `a_wireless_send_folds_into_the_open_window`); the missing part was in-game
+isolation. No `src/` change.
+
+### What changed (harness only, no product bytes)
+
+| File | Change |
+|---|---|
+| `tools/e2e.sh` | **WLS4** after WLS3 on the network-77 rig: control window under `wireless 77 1` (joined, no slot bit) with the parsed `out=` and the off-hand stack unmoved; then `wireless 77 5`, poll one gain, and read the controller line + off-hand stack back to back twice - `out=` must rise above the quiet value and `near(out, stack_gain / t= ticks, 2000)` (the window is FE/t, so the measured span normalises it); after `wireless -1 0` the parsed `out=` returns to the quiet value and a second window proves the stack stands still; a `SELFTEST=wireless-stats` block inverts the rate assertion; the PASS line names the phase |
+
+### TDD red then green (hosted)
+
+Two `workflow_dispatch` runs on branch `test/github-actions-fluxnetworks` @ `1b1a111`.
+Route at dispatch (GH saturated): `ROUTE_DECISION backend=github kind=full
+runner_label=ubuntu-24.04` (`ROUTE_RATIONALE=GH queued: active 53 >= limit 20; Cloudflare
+ineligible (platform boundary); Sengi at capacity (8/8); Groundbox at capacity (5/4);
+CircleCI token invalid/suspended`); no other backend was tried.
+
+| Run | Input | Verdict |
+|---|---|---|
+| **50164984721** (red first) | `selftest_name=wireless-stats` | default leg **PASS + EXIT:0**; the family inverted leg **FAIL + EXIT:1** at `FAIL: SELFTEST inverted-wireless-stats: the controller's out= matched the measured wireless rate (5000 vs 5000 FE/t), as it should (selftest: must fail)` |
+| **50192450478** (green) | `selftest_name=1` | default leg **PASS + EXIT:0**; the generic inverted leg **FAIL + EXIT:1** at `FAIL: SELFTEST inverted-networkscap-first: the first join read network 901 under maximumPerPlayer=1, as it should (selftest, must fail)` |
+
+The family run is the fail-capability proof: the exact rate check that would catch a lost
+wireless fold is what fails under the inversion, and the workflow requires the
+`(selftest: must fail)` marker before it accepts the inverted leg.
+
+### Ladder (both runs; logs in `../_shared/evidence/github-actions-probes/fluxnetworks/run-<id>/`)
+
+| Step | Result |
+|---|---|
+| fmt | `EXIT:0` |
+| clippy | `EXIT:0`, 0 warnings |
+| unit tests | `EXIT:0`, **128 passed**, 0 failed |
+| native build | `EXIT:0` |
+| package x2 | both `EXIT:0`; `BUILD1_SHA256 = BUILD2_SHA256 = c4bbce4c...`, `BUILD_CMP=identical`, 223,382 B |
+| check | `EXIT:0` |
+| fits | `7ec3f5b  made for`, `EXIT:0` |
+| e2e | `PASS` + `EXIT:0` |
+| inverted SELFTEST | `FAIL` + `EXIT:1` |
+
+### In-game proof (WLS4, verbatim)
+
+Family run 50164984721, default leg:
+
+```
+  control (ENABLE only): out 0 -> 0 FE/t; off-hand 0 -> 0 FE
+  charged: out 0 -> 5000 -> 5000 FE/t; off-hand 240000 -> 320000 FE over 16 ticks (gain 80000 FE)
+  after charging: out 5000 -> 0 FE/t; off-hand 320000 -> 360000 -> 360000 FE
+WIRELESSSTATS: with ENABLE|OFF_HAND charging the off-hand stack, the controller's parsed out= rose from its quiet value to the measured stack-gain rate (5000 vs 5000 FE/t over 16 ticks) and returned to the quiet value once charging stopped; with ENABLE only neither out= nor the stack moved
+```
+
+Green run 50192450478, default leg:
+
+```
+  control (ENABLE only): out 0 -> 0 FE/t; off-hand 0 -> 0 FE
+  charged: out 0 -> 5000 -> 5000 FE/t; off-hand 260000 -> 360000 FE over 18 ticks (gain 100000 FE)
+  after charging: out 5000 -> 0 FE/t; off-hand 360000 -> 400000 -> 400000 FE
+WIRELESSSTATS: with ENABLE|OFF_HAND charging the off-hand stack, the controller's parsed out= rose from its quiet value to the measured stack-gain rate (5000 vs 5555 FE/t over 18 ticks) and returned to the quiet value once charging stopped; with ENABLE only neither out= nor the stack moved
+```
+
+The parsed `out=` is 5,000 FE/t in both runs: five 20,000 FE sends per 20-tick window, the
+send cadence being one insert every fourth tick. The measured gain/ticks (5,000 and 5,555)
+is the stack's own rate over the read span, within the 2,000 FE/t tolerance (a send's worth
+of rounding over the span). After charging stops, the last partial send (320000->360000 /
+360000->400000) is not asserted away - only its continuation, 360000->360000 and
+400000->400000, in the next window.
+
+### Coverage (slice 27's wireless row, resolved)
+
+| Family | State | Where |
+|---|---|---|
+| wireless sends counted into `energyOutput` | **tested** | WLS4: parsed out= 5000 FE/t = measured 80000/16 and 100000/18 FE/t |
+| no-charging control window: `out=` unmoved | **tested** | WLS4: out 0 -> 0 FE/t and off-hand 0 -> 0 FE under ENABLE only |
+| `out=` decays to the quiet value after charging | **tested** | WLS4: 5000 -> 0 FE/t; the stack stands still in the following window |
+| the rate assertion is fail-capable | **tested** | run 50164984721 `SELFTEST=wireless-stats`: FAIL + `EXIT:1` with the required marker |
+| curios slots | `blocked(no-curio-surface)` | unchanged row |
+
+### Upstream defect check
+
+None found: the fold is upstream's own (`energyOutput4 -= point.getTransferChange()` with a
+negative controller change), kept faithfully and now observed.
+
+### Deviations
+
+1. **Evidence-only, no version**: the product already implemented the fold; the missing part
+   was the in-game isolation and its named inversion.
+2. **The comparison is a rate, not a raw delta**: `out=` is a 20-tick average in FE/t, so the
+   stack gain is divided by the `t=` ticks between the two controller lines (the reads lag
+   the lines by the same fixed cost both times). Tolerance 2,000 FE/t - under half a send's
+   rate over the span - so a missing fold (0) or a doubled one (10,000) cannot pass.
+3. **Read-open**: 10 exported frames were read-open (5 per run: the breakkeep restored/empty
+   pair, the west arm armed/disarmed pair, and the up-arm frame); the verdict is recorded
+   below. The other frames of both runs stay in their `shots-manifest.txt` as hashes and were
+   not individually opened (each read returns a full frame; the five per run carry the
+   differentials the e2e asserts).
+
+### Changelog
+
+None - evidence-only: no product change, no version.
+
+### Package
+
+Unchanged: `fluxnetworks.hmod` **223,382 B**, sha256
+`c4bbce4cc43b7ff64c817ec8f2470f07d6d8df1a40341d08a817b4616520cb85`, version inside
+**0.2.29**, 135 entries, no packed `Cargo.lock`. Both hosted runs built it twice
+byte-identical (`BUILD1_SHA256` = `BUILD2_SHA256` = the delivered sha, `CHECK_EXIT=0`,
+`FITS_EXIT=0`) and `gh-slice.sh mirror` deployed those exact bytes to the port root;
+`verify-sdk-package.py fluxnetworks` 1/1 on the final tree.
+
+Visual: screenshots read-open 10 frame(s), sha256 d213a4404456c1fecb82d379d6eb4b129d3b6f57bae66872105bb7e9a3dd1525 (run 50164984721 arm-up-true), 8dc7f9c9db7646d1ed13dc0a50399a461bc42776c217ca0ba253df0e965a5c85 (arm-west-false), 9ebdacaec3bb7f5d096e808a9d7ebdf6a5cd7afaca2b941ed8c662c3810c2439 (arm-west-true), 3587d39ab4d68fbe73159c2e8574d345fd4cee3c0d35708d7e857251681cb4f9 (breakkeep-empty), ff1c04b71cb691eaacdf079763a9fad59eae1ce425b19e151f300d9f4a23cfc0 (breakkeep-restored), 85d2a2d4c433ad0b6d0a9f157b295d9ee0f21e32d8f119aa064d9f78cd726f74 (run 50192450478 arm-up-true), 9d80b93e6e2d980a9663985a2a6565d2ef4061eee79ec0df3717cb2a7b07ad37 (arm-west-false), 337db7beadf1eabb4c69402cb43fbb98798e00b26ae81fc782b5a14a38b15368 (arm-west-true), c838df31c185fcad035ee7c10aa69ce17188026d0d26bee97e23451119ec8d9e (breakkeep-empty), 191eceee1a9a14d3c57728c3200bfbcf98d997a73ac5dc5bbc86bdcb9f62c73f (breakkeep-restored), verdict recorded (both runs: restored shows the placed herculean storage where empty shows air at the same spot; the west-arm frame shows the west protrusion where its disarmed twin shows only the centre box; the up-arm frame renders the device but the asserted arm faces away from that camera, so no visual claim is made for it beyond the render), PNGs deleted
+
+CI: backend=github (ROUTE_DECISION backend=github kind=full runner_label=ubuntu-24.04 runs=50164984721,50192450478; GH queued fallback, active 53 >= limit 20); single backend: no other backend tried
+
+Skills: superpowers/using-superpowers, test-driven-development, verification-before-completion; BeautifulRust/rust-best-practices
+
+## Next slice
+
+The `out=` statistic is the SUM of a network's point pushes and its controller's
+wireless sends in one window, observed in game (slice-27 STATISTICS row proved the
+point side, slice 37 the wireless side; `NetworkStatistics` has ONE
+`energyOutput4` accumulator fed by both, and no leg has both sources active in
+the same window): on the slice-27 transfer network (plug, point, storage and
+controller on network 1) read the controller line's parsed `out=` with the
+receiver full (point idle), then open the receiver while charging a held basic
+under `wireless 1 5` beside the same controller: the parsed `out=` must equal the
+measured point push rate plus the measured stack-gain rate (within the 20-tick
+average tolerance), and with wireless off it must equal the point rate alone.
+Fits `machines` (the existing statistics and wireless rigs, no new surface). In
+game: `stats out=` equals the sum of the two independently measured rates while
+both run, and the point rate alone when the wireless is off; a
+`SELFTEST=wireless-stats-sum` family inversion flips the sum assertion.
+
+## Slice 38 - the `out=` statistic is the point+wireless SUM in one window (evidence-only, still 0.2.29)
+
+### Gate first (measured before any edit)
+
+- The notes-tail Next slice above is the scoped goal, quoted by the brief; `main` entry
+  head **0.2.29**, no open fluxnetworks PR, 0.2.30 unused (brief gate; release list
+  re-read: `fluxnetworks-0.2.29` is the author repo's latest).
+- Re-run on this tree: `licence-gate.py fluxnetworks` -> `MIT  status=ported -> dispatchable`
+  (exit 0); `dispatch-gate.py fluxnetworks` -> `registry -> OURS on main (status=ported):
+  publish an Update, never an Add` (exit 0); `precheck-mod.py fluxnetworks` exit 0
+  (`already ported - not a new dispatch`, `continue it, do not scaffold anew`).
+- Upstream semantics (clean-room, from `SonarSonic/Flux-Networks` `1.21` @ `ea8b6e0`):
+  `NetworkStatistics.weakerTick` folds every non-storage point's `getTransferChange()`
+  into the ONE `energyOutput4` accumulator (`-= change`; a send is a negative change),
+  and the controller registers as a point. Slice 27 observed the transfer side in game,
+  slice 37 the wireless side; no leg ran both sources in the same window.
+
+### What changed (harness only)
+
+`tools/e2e.sh` **WLS5** on the slice-27 transfer network (plug at 0,100,0; point at
+1,100,0; receiver storage at 4,100,0; controller at 2,100,2, network 1), plus the
+`SELFTEST=wireless-stats-sum` family inversion:
+
+- **quiet**: receiver full (point idle), wireless off - parsed `out=` and the off-hand
+  stack both read 0;
+- **point alone**: receiver emptied, wireless off - `out=` must be the receiver's
+  measured gain rate (tolerance 24,000 FE/t, the 20-tick average of a 120,000 FE/t push);
+- **wireless alone**: receiver full again (point idle), `wireless 1 5` - the off-hand
+  stack gains whole 20,000 FE inserts from the controller's charged buffer;
+- **both in one window**: receiver reopened while the wireless keeps sending; one fixed
+  read sequence (`line, receiver, off-hand`) twice, so every pair spans the same ticks -
+  parsed `out=` must equal the point's measured push rate plus the stack-gain rate
+  (tolerance 2,000 FE/t);
+- **inversion**: `SELFTEST=wireless-stats-sum` requires that sum assertion to be FALSE,
+  so a lost or doubled fold cannot pass.
+
+No `src/` change, no manifest change, no version bump.
+
+### In-game proof (hosted, both runs on `test/github-actions-fluxnetworks`)
+
+| Run | Input | Verdict |
+|---|---|---|
+| **50199839007** (red first, family) | `selftest_name=wireless-stats-sum` | default leg **PASS + EXIT:0**; family inverted leg **FAIL + EXIT:1** at `FAIL: SELFTEST inverted-wireless-stats-sum: the controller's out= matched the point plus wireless sum (125000 vs 125000 FE/t), as it should (selftest: must fail)` |
+| **50205631870** (green) | `selftest_name=1` (default) | default leg **PASS + EXIT:0**; generic inverted leg **FAIL + EXIT:1** at `FAIL: SELFTEST inverted-networkscap-first: the first join read network 901 under maximumPerPlayer=1, as it should (selftest, must fail)` |
+
+The brief's order is honoured: the family-inverted run came first and proved the sum
+assertion can fail; the green run then proved the default leg and the generic inversion.
+`check-e2e-logs.py --strict` reads the last exit line of each log.
+
+WLS5, verbatim from the family run's default leg:
+
+```
+  quiet (receiver full, wireless off): out=0 FE/t; off-hand 0 FE
+  point alone: out=120000 FE/t; receiver +1920000 FE over 16 ticks
+  wireless alone (receiver full): off-hand 200000 -> 280000 FE over 17 ticks; out=5000 FE/t
+  both: out=125000 FE/t; point 120000 (=5520000/46) + wireless 5333 (=240000/45) = 125333 FE/t
+WIRELESSSTATS-SUM: on one network the controller's parsed out= was the point's measured push rate plus the wireless stack-gain rate while both ran (125000 vs 120000 + 5333 = 125333 FE/t), and the point's rate alone with the wireless off (120000 vs 120000 FE/t)
+```
+
+The inverted leg of the same run prints the same measurement and then fails on
+purpose (`125000 vs 125000` - the inversion recomputes the sum from the second read
+pair). The 333 FE/t gap between parsed `out=` and the measured sum is the 20-tick
+average's own rounding, well inside the 2,000 tolerance; a missing wireless fold
+would read 120,000 and a doubled one 130,000.
+
+### Ladder (both runs; logs in `../_shared/evidence/github-actions-probes/fluxnetworks/run-<id>/`)
+
+| Step | Run 50199839007 | Run 50205631870 |
+|---|---|---|
+| fmt | `EXIT:0` | `EXIT:0` |
+| clippy | `EXIT:0`, 0 warnings | `EXIT:0`, 0 warnings |
+| unit tests | `EXIT:0`, **128 passed**, 0 failed | `EXIT:0`, **128 passed**, 0 failed |
+| native build | `EXIT:0` | `EXIT:0` |
+| package x2 | both `EXIT:0`; `BUILD1_SHA256 = BUILD2_SHA256`, `BUILD_CMP=identical`, 223,091 B `3a464cb8…` (stale-README build, see Deviations) | both `EXIT:0`; `BUILD1_SHA256 = BUILD2_SHA256 = c4bbce4c…`, `BUILD_CMP=identical`, 223,382 B |
+| check | `EXIT:0` | `EXIT:0` |
+| fits | `7ec3f5b  made for`, `EXIT:0` | `7ec3f5b  made for`, `EXIT:0` |
+| e2e | `PASS` + `EXIT:0` | `PASS` + `EXIT:0` |
+| inverted SELFTEST | `FAIL` + `EXIT:1` (wireless-stats-sum) | `FAIL` + `EXIT:1` (generic) |
+
+### Coverage (the sum family, per part)
+
+| Family part | State | Where |
+|---|---|---|
+| `out=` = point pushes + wireless sends in one window | **tested** | WLS5 both runs: 125000 vs 120000 + 5333 (and 120000 + 5000 in the green run's selftest log) |
+| point's rate alone with the wireless off | **tested** | WLS5: out=120000 vs receiver 1920000/16 = 120000 FE/t |
+| quiet window with no source active | **tested** | WLS5 quiet: out=0, off-hand 0 with receiver full and wireless off |
+| the sum assertion is fail-capable | **tested** | run 50199839007 `SELFTEST=wireless-stats-sum`: FAIL + `EXIT:1` with the required marker |
+| the generic inversion still fails | **tested** | run 50205631870 `SELFTEST=1`: FAIL + `EXIT:1` |
+| curios slots | `blocked(no-curio-surface)` | unchanged row |
+
+### Upstream defect check
+
+None found: one accumulator for both sources is upstream's own design, kept faithfully
+and now observed with both sources active.
+
+### Deviations
+
+1. **Evidence-only, no version**: the product already implemented the sum; the missing
+   part was the in-game isolation of both sources in one window and its named inversion.
+2. **The package drifted once and was repaired on the branch, not by restoring bytes.**
+   The interrupted attempt re-cut `test/github-actions-fluxnetworks` from `main`; `prepare`
+   copies only `Cargo.toml horizon-mod.toml src assets data tools .cargo`, so the branch's
+   `README.md` was `main`'s older 3,255 B text while the delivered 0.2.29 package carries the
+   port's 3,733 B one - run 50199839007 therefore rebuilt 223,091 B `3a464cb8…` (every other
+   file byte-identical, `diff -rq` of the two unzipped packages). Per the campaign README-drift
+   rule the README was committed to the test branch (`31203ab`) and run 50205631870 rebuilt
+   the delivered bytes exactly, so `mirror` deployed `c4bbce4c…` back to the port root.
+3. **Read-open**: all 15 exported frames of each run were opened (30 total) with the `read`
+   tool. Verdict: every arm frame renders the flux device; the down, up and west pairs show a
+   clear protrusion in `true` and only the centre box in `false`; the east/north/south pairs
+   render the device but the camera does not let me attribute the asserted arm to a compass
+   direction, so no directional claim is made for them beyond render presence; the breakkeep
+   pair shows the placed herculean storage in `restored` where `empty` has none at the same
+   camera, with the same carried item data (5000000 FE, network 6060) in both chat overlays.
+
+### Package
+
+Delivered bytes, unchanged: `fluxnetworks.hmod` **223,382 B**, sha256
+`c4bbce4cc43b7ff64c817ec8f2470f07d6d8df1a40341d08a817b4616520cb85`, version inside
+**0.2.29**; run 50205631870 built it twice byte-identical and `gh-slice.sh mirror`
+deployed those exact bytes to the port root; `verify-sdk-package.py fluxnetworks` 1/1.
+
+Visual: screenshots read-open 30 frame(s), sha256 0e86c7ec37ea1a1a37c2ad27522e481e3348f5ddf513894993151cecf7dbdc08, 76436ae56b9dbf5c405c0de37f09895ac2fc3172c8d50d8a24f303b03833ccb6, aa71c61cc21a5abb9f5a9eed4beab1760d0b5fade52f79983b42aa73f84a12c5, fbc74146d080d0a7328ed5f726ad88ad140fbd9a4c6ccb6ad1ea1e815c3baab1, d44e744e6026888a9921a19f0533274a97ec771b33302105b1d0f8215b1aeb3a, 1e3c098e9e56d728099bfa1dd4fdf15dd18f80f0a71bda085eef735388e56b75, 1d7baf5045c615cfc622d47abcc61c4a1c3c2ebc2f06ee5ed8159487f004e4ee, 8b0b5ab8a85cb65f6056f91a7a92878cdc816e3c2c14b4d6ebb7339cc346f8a0, 50d1808ac488e8daa2d7b6217d693cd5824cea1eb98354d3495a86bdecd013d3, fc526fe0878a4cab026af33396f197a1354ba0d8851cae58a541b326efd51370, 5af4053e06d22dac337843346ae45c069af5ba04c17c6475dc4570bdef67cc72, 9868bc06a1f27a0d63cf7059002e2c83e48366d174d609cfd34372271ba3a9b2, c24efa109107ca9a1941e5c3b522d2bfe54d7939cbecf0505e48616c347fc810, eb80c139f10e0c96bc2e85202c2ed1d54ae52d84a52644cc773a01a6c1627119, 862b072b1eae05a7ba014771869a8534bd1607c5c328e3d9a98c40182cf8d4c9, a9dcfb62bc50707717644466aec4d12723b5e50ac7c481d17d6ea0c9894dd144, db75e6bfe337136ef9975ff73d5775668793990f0f0e170989b35bfe624e9236, 789536aa1bd82102e87592eaf09774f906c7be4538a2e6ee6d731068259803f1, 60b464bb82efe5a2d3b9c210633d3cd90058327de1c6fccd35e56e881a545f91, f2d5dcf5d9d845a16ec32cd006d103d80f9d14d9410f6b2ec01a998a18274b68, 45ab3e4f6c37e61154ac63d67993ec84adcf66f5f4e79beca4a02fe6dad15923, 44d3d7ef28f7f6cfc90a7c2cc9ac86ff712549184df9704c79b1169ad39a81c6, f3813644e466bd4c3a28cd6b7e2eef7c924d5dc45cd9a0c2aea59bbe2cc4b05e, 80977e9cf73f665016b782d4dbf041eda6f8a10773b9e87e96a27e89932ab281, be4f1f1567b0429f96ce2aaec08044d009ed3514c6c44163ebd9987a0f87769e, e7fe5e6d3c2600b4ed3c8e5d51eb71e6aae7074dd8fd016e600f5ca473095dfc, 58b4e5e3a7af5271282ec2f5d6dacc77c678d698736cce9d94d8a03fb934d929, 779d7ae90314ecb038a352b0b53a48ab7d676ee706b43fa2eeb64d2f06c04203, 3daf94156b7b928b3146975b6f51636679014bcadffd448a1fdad98f98e9a936, 52a9e3295626946e5bde0358ff3486f23de6d24cf94c0f633cbaa78ad845fb2b, verdict recorded (arm pairs: down/up/west differential clear, east/north/south render-only; breakkeep restored vs empty clear), PNGs deleted
+
+CI: backend=groundbox (ROUTE_DECISION backend=groundbox kind=full runner_label=groundbox-2vcpu-ubuntu-2404 for run 50205631870; run 50199839007 was dispatched by the interrupted attempt on ubuntu-24.04 and has no local ROUTE_DECISION record); single backend: no other backend tried
+
+Skills: superpowers/using-superpowers, writing-plans, test-driven-development, verification-before-completion; BeautifulRust/rust-best-practices
+
+## Next slice
+
+**Surge-mode transfer ordering**: the `surge` bit raises a device's effective priority to
+`PRI_GAIN_MAX` above every user priority (`src/runtime.rs:37,124`), but no leg has ever set
+it in game. Gap line: slice 5's deviation "No surge command exists (as before for devices):
+surge persists when ..." - the only route is a device's carried
+`fluxnetworks:device_config` component, which the break-keep leg already reads and writes
+back. Fits `machines` (existing point/plug/storage rigs, no new surface). In game: on one
+network with one charged source and two receivers, place a flux point whose carried
+component has `surge_mode:1b` beside a normal point; assert the surge point's receiver gains
+first and the normal one is served only after it (per-receiver gains in one window), and the
+control without the bit splits by user priority; a `SELFTEST=surge-priority` family inversion
+flips the ordering assertion. Gate first: whether a `/give` (or break-keep round trip) can
+place a device carrying `surge_mode:1b`; if not, the slice is an audit-close
+`blocked(no-surge-route)`.
+
+## Slice 39 — surge-mode transfer ordering: the surge bit set in game for the first time (evidence-only, still 0.2.29)
+
+**Pin:** Horizon `7ec3f5b46c2cd06bff377e8080bffef3e7edff19` + horizon-mixins
+`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`, launcher 0.2.110, `package_format` 6,
+`content_api` "0.2". **Version stays 0.2.29**: no `src/` change (the rule has existed
+since slice 1 and is unit-pinned), only `tools/e2e.sh` changed (not packed), so the
+delivered package is unchanged (`223,382 B`, sha256
+`c4bbce4cc43b7ff64c817ec8f2470f07d6d8df1a40341d08a817b4616520cb85`) and the hosted
+runs rebuilt it twice byte-identical and deployed the same sha. Class `content`, tier
+`machines`, licence MIT rank 0. No publishing in this slice.
+
+The scoped goal, verbatim from the previous tail `## Next slice`:
+
+> **Surge-mode transfer ordering**: the `surge` bit raises a device's effective priority to
+> `PRI_GAIN_MAX` above every user priority (`src/runtime.rs:37,124`), but no leg has ever set
+> it in game. Gap line: slice 5's deviation "No surge command exists (as before for devices):
+> surge persists when ..." - the only route is a device's carried
+> `fluxnetworks:device_config` component, which the break-keep leg already reads and writes
+> back. Fits `machines` (existing point/plug/storage rigs, no new surface). In game: on one
+> network with one charged source and two receivers, place a flux point whose carried
+> component has `surge_mode:1b` beside a normal point; assert the surge point's receiver gains
+> first and the normal one is served only after it (per-receiver gains in one window), and the
+> control without the bit splits by user priority; a `SELFTEST=surge-priority` family inversion
+> flips the ordering assertion. Gate first: whether a `/give` (or break-keep round trip) can
+> place a device carrying `surge_mode:1b`; if not, the slice is an audit-close
+> `blocked(no-surge-route)`.
+
+### Gate first (cites, before any edit)
+
+Evidence: `ports/_shared/evidence/fluxnetworks/surge/gate.md`.
+`licence-gate.py fluxnetworks` -> `MIT  status=ported -> dispatchable` exit 0;
+`dispatch-gate.py fluxnetworks` -> `registry -> OURS on main (status=ported): publish an
+Update, never an Add` exit 0. Manifest re-measured: `version = "0.2.29"`, `horizon =
+7ec3f5b…`, `mixins = e59da90…`, `game = "26.3"`; delivered package **223,382 B**
+`c4bbce4c…cb85`. Registry state quoted from `gh` before acting: `main` entry head
+**0.2.29**, **no open fluxnetworks PR**; **0.2.30 unused**. Author repo
+`AdLf0208/flux_networks`.
+
+Jar census (`FluxNetworks-1.21.1-8.0.0.jar`): `sonar/fluxnetworks/common/connection/
+TransferHandler.class` carries `mSurgeMode` / `surge_mode` / `setSurgeMode` /
+`getSurgeMode` - the persisted handler key the port reads from the BE compound
+(`read_flag(nbt, "surge_mode")`) and writes into its carried payloads.
+
+Upstream re-derived at this gate (`SonarSonic/Flux-Networks` `1.21` @ `ea8b6e0`, shallow
+clone deleted after the gate): `TransferHandler.java:24,132-133` - `getPriority()` answers
+`mSurgeMode ? PRI_GAIN_MAX (100000) : mPriority`; `:227-255` persists/reads `surge_mode`;
+`FluxStorageHandler.java:65-66` - a storage's priority is `super.getPriority() -
+STORAGE_PRI_DIFF` (surge-aware base minus 1,000,000); `ServerFluxNetwork.java:22-24,111-112`
+- plugs and points sorted descending by `getPriority()`, so a surged point is served first.
+
+**The route (the gate question):** `device_from_energy` reads the placed BE's
+`surge_mode` Byte (`src/lib.rs:1288-1295`); vanilla placement merges a
+`minecraft:block_entity_data` payload when its `id` names the BE type - proven in this
+port by BK8, which gave a doctored storage with that payload and placed it reading
+16,000,000 FE. A `/give` with `surge_mode:1b` in the same payload is the same route, so
+the slice is **not** `blocked(no-surge-route)`; the hosted run below measures it (the
+placed point parsed priority 100000 and the stored NBT read -9999).
+
+### What changed (harness only, no product bytes)
+
+| File | Change |
+|---|---|
+| `tools/e2e.sh` | **SG1/SG2** after CH3 (floor strip 76..90 x 38..44): a surged point given with `minecraft:block_entity_data={id:"fluxnetworks:flux_point",surge_mode:1b}` and placed beside receiver A, a plain point at user priority 9999 beside receiver B, one charged herculean source and plug on network 5150; SG1 asserts the surged point's parsed priority 100000 (stored NBT -9999), A gains at the herculean rate and B gains exactly 0; SG2 replaces the cell with a plain -9999 point and asserts B gains while A gains exactly 0; `SELFTEST=surge-priority` inverts the B-stayed-0 read; the PASS line names the family |
+
+No `src/` change: `Device::effective_priority` (`runtime.rs:123-133`), the persisted-bit
+read/write (`lib.rs` `device_from_energy`, `carry_patch`, `entity_payload`,
+`controller_carry_patch`) and the unit test `surge_mode_is_the_highest_priority` exist
+since slices 1/4/5.
+
+### TDD red then green (hosted, gh-slice.sh)
+
+| Run | Head | Verdict | What it found |
+|---|---|---|---|
+| 50264986915 | `27b1fdf` | **cancelled after 4 h queued** | dispatched to the Sengi backend (`sengi-basic-4-ubuntu-2404`, route had named it at capacity 20/8); the job never left `queued`, so it was cancelled and re-dispatched on GitHub-hosted |
+| 50303899355 | `27b1fdf` | e2e **FAIL + EXIT:1** | harness defect: the held-components check matched on `ctl inventory`'s `.held.components`, which omits `minecraft:block_entity_data` (measured: earlier carries show only `device_config`/`stored_energy`) - the assertion moved to the placed point's parsed priority and the `/data get block` stored NBT |
+| 50308759941 | `a325f43` | e2e **FAIL + EXIT:1** | SG1 green (A +8,880,000 FE in 74 ticks, B +0); SG2 failed because the herculean source was drained dry between the two windows (B 640000 -> 640000). Fixed with a reply-based `load_energy` source reload plus a verified source read before the control window |
+| **50314012062** | `b7607fc` | **ladder success, e2e success** (default PASS + family inverted FAIL, as required) | green on the final bytes |
+
+`ROUTE_DECISION backend=github kind=full runner_label=ubuntu-24.04` (GH primary; the
+Sengi attempt above is the recorded fallback).
+
+### In-game proof (hosted run 50314012062; default leg and family inverted leg)
+
+Default leg, verbatim:
+
+```
+  stored priority read: 81, 100, 40 has the following block data: -9999
+  surged point: Flux Point at 81,100,40: 0/800000 FE (comparator 0, network 5150, limit 800000 FE/t, priority 100000, wants 0, t=6826)
+  surge window: A +8760000 FE in 73 ticks; B +0 FE in 73 ticks
+SURGE-ORDER: the surge-carrying point (parsed priority 100000) was served before the plain point at user priority 9999 - its receiver gained 8760000 FE in 73 ticks at the herculean rate while the plain point's receiver gained exactly 0
+  source reloaded: Flux Storage at 78,100,40: 13720000/16000000 FE (comparator 13, network none, limit 120000 FE/t, priority -1000000, t=7013)
+  control window: A +0 FE in 74 ticks; B +8880000 FE in 74 ticks
+SURGE-CONTROL: with the same cell holding a plain point at -9999 (parsed) against the 9999 point, the higher-priority receiver gained 8880000 FE in 74 ticks while the lower-priority one gained exactly 0 - the split by user priority
+```
+
+The family inverted leg ends `FAIL: SELFTEST inverted-surge-priority: the surged point's
+receiver gained while the plain point's gained exactly 0, as it should (selftest: must
+fail)` + `EXIT:1`. 8,760,000 in 73 ticks and 8,880,000 in 74 ticks are exactly 120,000 FE/t
+on both receivers; the surge point's stored user priority is -9999 (parsed from the block
+NBT) while its effective priority is 100000.
+
+### Coverage (the surge family, per part)
+
+| Family | State | Where |
+|---|---|---|
+| a surged point answers the gain priority (100000) above user priority 9999 | **tested** | SG1: parsed point line `priority 100000`, the 9999 point parsed 9999 |
+| surge point served first: its receiver gains, the plain one exactly 0 | **tested** | SG1: A +8,760,000 in 73 ticks (120,000 FE/t), B exactly 0 |
+| control without the bit splits by user priority | **tested** | SG2: same cell plain at -9999 -> B +8,880,000 in 74 ticks, A exactly 0 |
+| the ordering assertion is fail-capable under a named family | **tested** | run 50314012062 `SELFTEST=surge-priority`: FAIL + `EXIT:1` with the required marker |
+| surge overrides a lower user priority (effective-priority rule) | **unit-tested** | `surge_mode_is_the_highest_priority` (128 tests, unchanged) |
+| a storage's surge-aware priority minus 1,000,000 | **unit-tested** | `a_storage_sorts_below_a_point_whatever_its_priority` |
+| surge carried through a break | **unit-tested** | the carry tests (`carried_device` / `carried_controller` keep `surge`) |
+| curios slots | `blocked(no-curio-surface)` | unchanged row |
+
+### Upstream defect check
+
+None found: the surge priority, the storage offset and the descending sort are upstream's
+own rules (`TransferHandler.java:132-133`, `FluxStorageHandler.java:65-66`,
+`ServerFluxNetwork.java:22-24`), kept faithfully and now observed in game.
+
+### Deviations
+
+1. **Evidence-only, no version**: the product already implemented the rule; the missing
+   part was the in-game observation of the bit and its named inversion. There is no
+   product red: the two failed runs above are harness defects, kept as evidence.
+2. **The surge bit is seeded through a carried component** (`/give` with
+   `minecraft:block_entity_data`), the only route this port has: no surge command exists
+   (slice 5 deviation), and the give route is the same one BK8 proved.
+3. **Read-open**: two of the exported frames were opened (below); the rest stay in
+   `shots-manifest.txt` as hashes. The PNGs were deleted locally after the verdict.
+
+No changelog: no version was made.
+
+Visual: screenshots read-open 2 frame(s), sha256 848fcfbe837edc599cb23698d29e32108a21462d98d234ef63d36d66e85ff1d8 (breakkeep-restored), aa32caf189d6eedc4a874efda360feb69c13d4cb4084dd94cb0f593f09975dce (arm-east-true), verdict recorded (breakkeep-restored shows the placed herculean storage with the chat overlay reading 5000000/16000000 FE, network 6060, priority -999979, matching the parsed BK5 assertion; arm-east-true renders the flux plug device from the low camera but the asserted east arm is not separable from that angle, so no directional visual claim is made), PNGs deleted
+
+CI: backend=github (ROUTE_DECISION backend=github kind=full runner_label=ubuntu-24.04 run=50314012062); first tried sengi -> failed: no runner for 4 h (run 50264986915 stayed queued and was cancelled; the route had named sengi-basic-4-ubuntu-2404 at capacity 20/8; cloudflare ineligible for slice kinds); fallback github
+
+Skills: superpowers/using-superpowers, writing-plans, test-driven-development, systematic-debugging, verification-before-completion; BeautifulRust/rust-best-practices
+
+### Package (unchanged, re-verified)
+
+- Delivered `fluxnetworks.hmod` **223,382 B**, sha256
+  `c4bbce4cc43b7ff64c817ec8f2470f07d6d8df1a40341d08a817b4616520cb85`, version inside
+  **0.2.29**, 135 entries, no packed `Cargo.lock`.
+- Hosted run 50314012062 rebuilt it twice byte-identical (`BUILD1_SHA256 = BUILD2_SHA256 =
+  c4bbce4c…`, `BUILD_CMP=identical`), `check` EXIT:0 and `fits` `7ec3f5b  made for`
+  EXIT:0; `gh-slice.sh mirror` deployed those exact bytes to the port root.
+
+## Next slice
+
+**The surge toggle as a command** (slice 5 deviation: "No surge command exists"): `/fluxnetworks
+surge <on|off> <pos>` writing the BE's `surge_mode` Byte, upstream's configurator switch on the
+port's command surface (`/fluxnetworks priority` precedent). Fits `machines` (one command + the
+existing BE field, no new surface). In game: turn surge on for a point beside a receiver while a
+plain point at a higher user priority stands beside another, and assert `ctl chat "/fluxnetworks
+info <point pos>"` parses `priority 100000` while the surged receiver's parsed energy gain is > 0
+and the higher-user-priority receiver's reads exactly unchanged; after `/fluxnetworks surge off
+<point pos>` the same pair of receiver reads reverses; a `SELFTEST=surge-command` family inversion
+flips the on-read.
+
+## Slice 40 — the surge toggle as a command: `/fluxnetworks surge <on|off> <pos>` (0.2.30)
+
+**Pin:** Horizon `7ec3f5b46c2cd06bff377e8080bffef3e7edff19` + horizon-mixins
+`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`, launcher 0.2.110, `package_format` 6,
+`content_api` "0.2". **Version 0.2.30** (verified unused vs registry `main` at the gate; no open
+fluxnetworks PR). Class `content`, tier `machines`, licence MIT rank 0. No publishing in this slice.
+
+### Gate first (cites, before any edit)
+
+Evidence: `ports/_shared/evidence/fluxnetworks/surgecommand/gate.md`. The licence and dispatch
+gates exit 0 (`OURS on main`), registry `main` head 0.2.29, no open PR, **0.2.30 unused**; the
+delivered package 223,382 B `c4bbce4c…cb85` was re-measured. Jar census:
+`TransferHandler.class` carries `surge_mode` / `setSurgeMode`, and the mod's only command class
+(`FluxCommands`) has **no** surge word, so the command is the port's surface for upstream's
+configurator switch (the `/priority` precedent). Upstream re-cited: `getPriority()` answers
+`mSurgeMode ? PRI_GAIN_MAX : mPriority` (`TransferHandler.java:24,132-133`), the key persists at
+`:227-255`, a storage sorts 1,000,000 lower (`FluxStorageHandler.java:65-66`), and points are served
+by descending priority (`ServerFluxNetwork.java:22-24,112`). Pin surfaces per part: the port's own
+command registry (`word` + `block_pos` arguments already used twice), `BlockEntityRef::merge_data`
+(the `/priority` write route) with a `Tag::Byte` for this key (`read_flag` reads it), and the
+existing `info` readout (`effective_priority()` prints 100000). Nothing blocked.
+
+### What changed
+
+| File | Change |
+|---|---|
+| `src/runtime.rs` | `surge_toggle(word) -> Option<bool>` (`on`/`off` only) + its test |
+| `src/lib.rs` | `Subcommand::Surge`, the `fluxnetworks surge <enable:word> <pos:block_pos>` usage (op level 2, the device commands' rule), the handler arm (device/controller membership, `may_use_device`, `Surge mode set to on/off.`), `surge_patch` (the `surge_mode` byte) + `set_device_flag`, and a glue test proving the patch round-trips into `effective_priority() == 100000`; the declared-usage test now counts 12 |
+| `tools/e2e.sh` | `set_surge` helper; SC1/SC2 after SG2 on the same rig: SC1 toggles 81 on and asserts the parsed priority 100000, A gaining at the herculean rate, B (user 9999) exactly 0; SC2 toggles off and asserts -9999 with the split reversed; `SELFTEST=surge-command` inverts the on-window's B-stayed-0 read; PASS line extended |
+| `README.md`, `horizon-mod.toml`, `Cargo.toml` | surge added to the command list and the manifest description; 0.2.29 -> **0.2.30** |
+
+### TDD red then green (hosted, gh-slice.sh)
+
+| Run | Head | Verdict | What it found |
+|---|---|---|---|
+| 50398660355 | `d1feeec` | ladder **fmt EXIT:1** | one `assert_eq!` the formatter wanted broken across lines; fixed |
+| **50399160532** | `463b6ad` | ladder **test EXIT:101** | the red: `E0425` `surge_toggle` x4 and `surge_patch` x2, "could not compile `fluxnetworks` (lib test) due to 6 previous errors"; fmt EXIT:0; e2e skipped by `needs: ladder` |
+| 50400281763 | `4779ef5` | ladder **fmt EXIT:1** | the let-else initializer's layout; fixed |
+| 50400650533 | `ad6c3d4` | ladder **test EXIT:101** | the existing `the_device_commands_are_operator_only` caught the new usage (left 12, right 11); count updated |
+| 50401051793 | `fed059a` | **success** (130 tests, e2e PASS + named inversion FAIL) | first green; superseded by the README rebuild below |
+| **50407854345** | `be6c8c8` | **success** (ladder + e2e) | the final bytes |
+
+`ROUTE_DECISION backend=github kind=full runner_label=ubuntu-24.04` (GH queued at active
+24 >= limit 20; Cloudflare ineligible for slice kinds; Sengi/Groundbox at capacity; CircleCI token
+invalid). The named-selftest dispatch used the manual template form because `gh-slice.sh dispatch`
+has no `selftest_name` input.
+
+### In-game proof (hosted run 50407854345; default leg and named inverted leg)
+
+Default leg, verbatim:
+
+```
+  surge(81,100,40) = Flux Point at 81,100,40: 0/800000 FE (comparator 0, network 5150, limit 800000 FE/t, priority 100000, wants 0, t=6902)
+  surge-command window: A +8760000 FE in 73 ticks; B +0 FE in 74 ticks
+SURGE-COMMAND-ON: /fluxnetworks surge on raised the point to the parsed gain priority 100000 - its receiver gained 8760000 FE in 73 ticks at the herculean rate while the higher-user-priority (9999) receiver gained exactly 0
+  surge(81,100,40) = Flux Point at 81,100,40: 0/800000 FE (comparator 0, network 5150, limit 800000 FE/t, priority -9999, wants 0, t=7020)
+  surge-off window: A +0 FE in 73 ticks; B +8880000 FE in 74 ticks
+SURGE-COMMAND-OFF: /fluxnetworks surge off dropped the point to the parsed user priority -9999 - the higher-user-priority receiver gained 8880000 FE in 74 ticks while the toggled-off point's receiver gained exactly 0, the reverse of the on window
+```
+
+The named inverted leg ends `FAIL: SELFTEST inverted-surge-command: the surged point's receiver
+gained while the higher-user-priority receiver gained exactly 0, as it should (selftest: must fail)`
++ `EXIT:1`. 8,760,000 in 73 ticks and 8,880,000 in 74 ticks are exactly 120,000 FE/t on both
+receivers. The e2e harness log gate is green (`logs=89 ok=89 missing-exit=0 bad-exit=0`).
+
+### Coverage (the surge command, per part)
+
+| Family | State | Where |
+|---|---|---|
+| `surge on` writes the byte and the readout answers the gain priority 100000 | **tested** | SC1: the `info` reply parses `priority 100000` |
+| surged point served first: its receiver gains, the 9999 point's exactly 0 | **tested** | SC1: A +8,760,000 in 73 ticks, B exactly 0 |
+| `surge off` restores the user priority and the split reverses | **tested** | SC2: parsed -9999; B +8,880,000 in 74 ticks, A exactly 0 |
+| the on-window assertion is fail-capable under a named family | **tested** | run 50407854345 `SELFTEST=surge-command`: FAIL + `EXIT:1` with the required marker |
+| the write is the saved `surge_mode` byte the readout reads | **unit-tested** | `the_surge_patch_round_trips_into_the_device_priority` (130 tests) |
+| controller surge | **same path, not isolated in game** | `set_device_flag` accepts the controller as `/priority` does; no controller leg toggles it |
+| a bad toggle word | **unit-tested** | `the_surge_toggle_reads_on_and_off`; the usage line is the handler's answer |
+| slice 5 deviation 4 "No surge command exists" | **closed** | this slice |
+| curios slots | `blocked(no-curio-surface)` | unchanged row |
+
+### Deviations
+
+1. **The command is a port surface, not an upstream one.** Upstream toggles surge in its
+   configurator GUI (`TransferHandler.setSurgeMode`); the jar's command class has no surge word.
+   Like `/priority`, it registers at op level 2 because it writes another device's saved state at
+   coordinates the caller chooses (review PR #599's rule).
+2. **The SC legs reuse the SG rig** (81 toggled, 84 at 9999, receivers 82/85, source 78, network
+   5150) and reload the source before each window; SG already proves the carried-bit route, SC
+   proves the command's.
+3. **README drift fixed by a branch commit and a hosted rebuild**: prepare does not copy README,
+   and the branch carried the slice-1 README, so the first green run's package held it while the
+   tree had the current one (`verify-sdk-package` named the mismatch). The current README was
+   committed to `test/github-actions-fluxnetworks` (`[skip ci]`) and run 50407854345 rebuilt the
+   package; 50401051793 is superseded.
+4. **Two exported frames were read-open** (below); the rest stay hashed in `shots-manifest.txt`.
+   The PNGs were deleted locally after the verdict.
+
+Skills: superpowers/using-superpowers, writing-plans, test-driven-development, systematic-debugging, verification-before-completion; BeautifulRust/rust-best-practices
+
+Visual: screenshots read-open 2 frame(s), sha256 9426cd700b8d608bb176d5a90e674b76ba23e26a4170f2c5bdbd65ee5f10d971 (breakkeep-restored), e4b316e450d1f7ed291922562c004de10c432d374feaff54f3a1a2af920c3f12 (arm-east-true), verdict recorded (breakkeep-restored shows the placed herculean storage with the chat overlay reading 5000000/16000000 FE, network 6060, priority -999979, matching the parsed BK5 assertion; arm-east-true renders the flux plug from the low camera but the asserted east arm is not separable from that angle, so no directional visual claim is made), PNGs deleted
+
+CI: backend=github (ROUTE_DECISION backend=github kind=full runner_label=ubuntu-24.04 run=50407854345); single backend: no other backend tried
+
+### Changelog for 0.2.30
+
+> The surge switch is now a command: /fluxnetworks surge <on|off> <pos> writes a device's (or
+> controller's) saved surge_mode byte, so its effective priority answers 100000 (above every
+> user priority) or its own priority again. Proven in game: a point toggled on parsed priority
+> 100000 and its receiver gained 8760000 FE in 73 ticks at the herculean rate while a plain
+> point at user priority 9999 beside another receiver gained exactly 0; toggling it off parsed
+> -9999 and the split reversed (B +8880000 in 74 ticks, A exactly 0). The named
+> SELFTEST=surge-command leg inverts the on-window and fails EXIT:1 as required. Package
+> 224150 B, sha256 378e92e92e8cf3597d187c14f405cae378860739a3303815f73ca047c21a2c42,
+> check and fits (pin) exit 0, verify-sdk-package 1/1, 130 tests.
+
+### Package
+
+- Delivered `fluxnetworks.hmod` **224,150 B**, sha256
+  `378e92e92e8cf3597d187c14f405cae378860739a3303815f73ca047c21a2c42`, version inside
+  **0.2.30**, 135 entries, no packed `Cargo.lock`.
+- Hosted run 50407854345 rebuilt it twice byte-identical (`BUILD1_SHA256 = BUILD2_SHA256 =
+  378e92e9…`, `BUILD_CMP=identical`), `check` EXIT:0 and `fits` `7ec3f5b  made for` EXIT:0;
+  `gh-slice.sh mirror` deployed those exact bytes to the port root.
+
+## Next slice
+
+**The `[energy]` tier defaults observed in game** (slice 11's open row: "a seeded tier value is
+not observed in game"). The `defaultLimit` half is proven (EC1/EC2); the tier capacity/transfer
+values are unit-tested only. Fits `machines` (the existing EC rig and the storage readout, no new
+surface). In game: reload the registered config with a distinctive `herculeanTransfer` (e.g. 90000)
+and `basicCapacity`, place a fresh herculean storage and assert `ctl chat "/fluxnetworks info
+<pos>"` parses `limit 90000 FE/t` and the basic's parsed capacity column is the seeded value, then
+run a herculean-to-herculean transfer window and assert source loss and receiver gain are the seeded
+rate; a `SELFTEST=energy-tier` family inversion flips the parsed limit read.
+
+## Slice 41 - the `[energy]` tier defaults observed in game (evidence-only, still 0.2.30)
+
+**Pin:** Horizon `7ec3f5b46c2cd06bff377e8080bffef3e7edff19` + horizon-mixins
+`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`, launcher 0.2.110, `package_format` 6,
+`content_api` "0.2". **Version unchanged: 0.2.30** (evidence-only: no product bytes changed).
+Class `content`, tier `machines`, licence MIT rank 0. No publishing in this slice.
+
+### Gate first (cites, before any edit)
+
+Evidence: `ports/_shared/evidence/fluxnetworks/energytier/gate.md`. Licence gate exit 0
+(`MIT status=ported -> dispatchable`), dispatch gate exit 0 (`OURS on main` - Update route),
+precheck exit 3 (already-ported continuation, expected). Registry `main` head record
+**0.2.30** (28 `[[versions]]` records, owner AdLf0208) and no open fluxnetworks PR on
+GitHub. The delivered package was re-measured at the gate: **224,150 B**, sha256
+`378e92e9...c42`, manifest 0.2.30. Jar census re-derived from
+`FluxNetworks-1.21.1-8.0.0.jar` (`FluxConfig$Server.class`): the seven `[energy]` keys,
+`defaultLimit`, `basicCapacity`, `basicTransfer`, `herculeanCapacity`, `herculeanTransfer`,
+`gargantuanCapacity`, `gargantuanTransfer`.
+
+### What changed
+
+| File | Change |
+|---|---|
+| `tools/e2e.sh` | `rewrite_server_config` gains a 9th argument (`herculeanTransfer`, default 120000); **ET1** reads the same fresh herculean/basic storages before a mid-run reload (control `120000 FE/t` / `2000000 FE`) and after it (`herculeanTransfer = 90000`, `basicCapacity = 1500000` -> parsed `limit 90000 FE/t` with `16000000 FE` capacity, and `1500000 FE` capacity); **ET2** runs a herculean-to-herculean rig (source storage -> plug -> point -> receiver storage) and asserts the source loss and receiver gain are exactly the seeded `90000 FE/t` over both parsed `t=` windows; `SELFTEST=energy-tier` inverts the ET1 limit read with the required marker; the PASS line gains the clause |
+
+No source, data, asset or manifest change: `src/lib.rs` and `src/runtime.rs` are the
+delivered 0.2.30 bytes, and the hosted ladder rebuilt the package twice byte-identical to
+the delivered file (`PACKAGE_SHA256 = BUILD1 = BUILD2 = 378e92e9...c42`, 224,150 B,
+`BUILD_CMP=identical`).
+
+### TDD mapping (no product code)
+
+The family rules are already unit-tested at this pin (`tier_sizes_follow_the_seeded_energy`,
+`a_fresh_device_takes_the_seeded_energy_defaults`, `storage_item_capacity`; 130 tests).
+This slice adds no production code, so there is no red unit test to write: the new in-game
+phase IS the test. It was first red in game for a harness reason (run 50418933805, below),
+then green, and its fail-capability is both the in-run control differential (the same
+storages read `120000`/`2000000` before the reload and `90000`/`1500000` after it) and the
+`SELFTEST=energy-tier` inversion (the inverted leg fails exactly at the ET1 parsed-limit
+read with the required `(selftest: must fail)` marker).
+
+### Hosted runs (gh-slice.sh; ROUTE_DECISION quoted)
+
+- Attempt 1, run **50418933805** (`ROUTE_DECISION backend=groundbox kind=full
+  runner_label=groundbox-2vcpu-ubuntu-2404`): ladder **success** (130 tests, `7ec3f5b
+  made for`), e2e **FAIL + EXIT:1** at ET2's harness setup: `FAIL: could not set 10,100,14
+  to 8000000 FE: Flux Storage at 10,100,14: 7910000/16000000 FE (... limit 90000 FE/t ...)`
+  - the rig was already joined, so the source drained between `set_energy`'s write and its
+  read. The line already shows the seeded limit in game; the harness was reordered
+  (`set_energy` before the joins, as EC2 does) and no product byte changed.
+- Attempt 2, run **50421422347** (`ROUTE_DECISION backend=groundbox kind=full
+  runner_label=groundbox-2vcpu-ubuntu-2404`, named inversion `selftest_name=energy-tier`):
+  ladder success; the e2e job ran 1h9m5s and the managed runner cut it after the default
+  e2e step **succeeded** (ET1/ET2 green) but before the inverted leg and the uploads. No
+  logs survived that cut.
+- Attempt 3, run **50429449163** (`ROUTE_DECISION backend=github kind=full
+  runner_label=ubuntu-24.04`, `GHSLICE_ADMISSION_BYPASS=1` because the queue was 22/20 and
+  the managed runner's per-job wall had cut attempt 2): ladder success; default e2e
+  **PASS + EXIT:0** with the ET clause; the inverted leg came out **PASS (EXIT:0)** because
+  the first inversion compared against the unseeded default instead of the observed seeded
+  value - the workflow correctly refused it ("SELFTEST run PASSED (exit 0) - the inverted
+  assertion did not fail"). The inversion was corrected to the campaign's shape
+  (`[ observed != seeded ] || fail`), and the ET1 control reads were added.
+- Final run **50437594034** (`ROUTE_DECISION backend=github kind=full
+  runner_label=ubuntu-24.04`, named inversion `selftest_name=energy-tier`): **success** -
+  ladder success (130 tests, clippy/fmt `EXIT:0`), default e2e **PASS + EXIT:0**, inverted
+  `SELFTEST=energy-tier` **FAIL + EXIT:1** at the ET1 limit read (marker present).
+
+### In-game proof (final run 50437594034, default leg)
+
+```
+  herculean before the reload (control): Flux Storage at 10,100,12: 0/16000000 FE (comparator 0, network none, limit 120000 FE/t, priority -1000000, t=2250)
+  basic before the reload (control): Flux Storage at 15,100,12: 0/2000000 FE (comparator 0, network none, limit 20000 FE/t, priority -1000000, t=2256)
+  fresh herculean under the seeded tiers: Flux Storage at 10,100,12: 0/16000000 FE (comparator 0, network none, limit 90000 FE/t, priority -1000000, t=2383)
+  fresh basic under the seeded tiers: Flux Storage at 15,100,12: 0/1500000 FE (comparator 0, network none, limit 20000 FE/t, priority -1000000, t=2390)
+  source before: Flux Storage at 10,100,14: 3140000/16000000 FE (comparator 3, network 71, limit 90000 FE/t, priority -1000000, t=2500)
+  source after:  Flux Storage at 10,100,14: 2600000/16000000 FE (comparator 3, network 71, limit 90000 FE/t, priority -1000000, t=2506)
+  receiver before: Flux Storage at 14,100,14: 5940000/16000000 FE (comparator 6, network 73, limit 90000 FE/t, priority -1000000, t=2512)
+  receiver after:  Flux Storage at 14,100,14: 6480000/16000000 FE (comparator 6, network 73, limit 90000 FE/t, priority -1000000, t=2518)
+  seeded tier transfer: source -540000 FE in 6 ticks; receiver +540000 FE in 6 ticks
+ENERGYTIER: with herculeanTransfer=90000 and basicCapacity=1500000 reloaded mid-run, a fresh herculean storage read limit 90000 FE/t (16000000 FE capacity) and a fresh basic read 1500000 FE capacity exact, and a herculean-to-herculean rig carried exactly 90000 FE/t over both measured windows (source loss and receiver gain, parsed t= windows)
+```
+
+The inverted leg, verbatim:
+
+```
+  SELFTEST(energy-tier): expecting the fresh herculean NOT to read the seeded limit 90000 FE/t (this must fail)
+FAIL: SELFTEST inverted-energy-tier: the seeded fresh herculean read limit 90000 FE/t, as it should (selftest: must fail)
+EXIT:1
+```
+
+Logs mirrored to `ports/_shared/evidence/github-actions-probes/fluxnetworks/run-50437594034/`
+and copied to `evidence/fluxnetworks-e2e/e2e-energytier-gh-{launcher,selftest}.log`
+(`check-e2e-logs.py fluxnetworks-e2e --strict` green below).
+
+### Coverage (slice 11's open row, closed)
+
+| Family | State | Where |
+|---|---|---|
+| tier transfer/capacity derivations (fresh/absent-limit devices, live capacity) | **tested** | ET1 control -> seeded pair on the same fresh storages (above); ET2 540000 FE over 6 ticks on both sides = exactly 90000 FE/t; the rules stay unit-tested (130 tests) |
+| `SELFTEST=energy-tier` family inversion | **tested** | run 50437594034 inverted leg: `FAIL: SELFTEST inverted-energy-tier ... (selftest: must fail)` + `EXIT:1` |
+
+### Deviations
+
+1. **Evidence-only slice.** No behaviour changed against 0.2.30, so no bump and no
+   publishing: the package the hosted ladder rebuilt is byte-identical to the delivered
+   one (manifest and deploy above).
+2. **The tier seed is observed below the defaults** (90000 < 120000, 1500000 < 2000000),
+   the direction that binds; a seed above the old frozen declaration is what slices 20-22
+   already proved through the dynamic provider.
+3. **Attempts 1 and 3 are kept as harness evidence**, not hidden: attempt 1 was a
+   rig-setup order (set before join), attempt 3's inversion compared against the wrong
+   value (fixed to the campaign shape). Neither was a product defect.
+
+Skills: superpowers/using-superpowers, writing-plans, test-driven-development, systematic-debugging, verification-before-completion; BeautifulRust/rust-best-practices
+
+Visual: screenshots read-open 2 frame(s), sha256 83a9c80326c344c60263b600f39fd41d9c01b6218417e77cc6aaebed8f63aab6 (breakkeep-restored), 6ff35c7aa60c659c8cd9217e937cf3ff1d9a048981a3090709ae0508bc5d7333 (arm-east-true), verdict recorded (breakkeep-restored shows the placed herculean storage with the chat overlay reading 5000000/16000000 FE, network 6060, priority -999979, matching the parsed BK5 assertion; arm-east-true renders the flux plug from the low camera but the asserted east arm is not separable from that angle, so no directional visual claim is made; the new ET phases assert parsed numbers only and make no visual claim), PNGs deleted
+
+CI: backend=github (ROUTE_DECISION backend=github kind=full runner_label=ubuntu-24.04 run=50437594034); single backend: no other backend tried for the acceptance leg (the two earlier managed-runner attempts, runs 50418933805 and 50421422347, were capacity-path attempts cut by the Groundbox per-job wall, not an acceptance backend)
+
+### Changelog
+
+> No version - evidence only. The `[energy]` tier defaults are now observed in game:
+> with herculeanTransfer=90000 and basicCapacity=1500000 reloaded mid-run, the same fresh
+> herculean/basic storages read 120000/2000000 before and 90000/1500000 after, and a
+> herculean-to-herculean rig carried exactly 90000 FE/t on both parsed windows; the
+> SELFTEST=energy-tier inversion fails EXIT:1 as required. Package unchanged at 224150 B,
+> sha256 378e92e92e8cf3597d187c14f405cae378860739a3303815f73ca047c21a2c42.
+
+## Next slice
+
+**The crafted upgrade/wipe components observed in game** (slice 3's row: "stored-energy sum /
+device-config copy / wipe energy preserve | unit-tested, not observed in game | ... the
+in-game component assertion is `blocked(ctl-component-readback)`" - the readback now exists,
+slice 4's gate, and BK legs parse `.held.components`). Fits `machines` (the existing
+recipetypes crafting driver and the ctl component readback, no new surface). In game: craft
+a herculean upgrade from six carried basics (each 100000 FE, network 55, priority 37) and a
+wipe from a configured plug, then assert `ctl inventory` parses the result stack's
+`fluxnetworks:stored_energy` = 600000 exact and `fluxnetworks:device_config` network 55 /
+priority 37, and the wipe's kept storage energy with its config gone; a
+`SELFTEST=craft-components` family inversion flips the summed read.
+
+## Slice 42 - the crafted upgrade/wipe components observed in game (evidence-only, still 0.2.30)
+
+**Pin:** Horizon `7ec3f5b46c2cd06bff377e8080bffef3e7edff19` + horizon-mixins
+`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`, launcher 0.2.110, `package_format` 6,
+`content_api` "0.2". **Version unchanged: 0.2.30** (evidence-only: no product byte changed).
+Class `content`, tier `machines`, licence MIT rank 0. No publishing in this slice.
+
+### Gate first (cites, before any edit)
+
+Evidence: `ports/_shared/evidence/fluxnetworks/craftcomponents/gate.md`. Licence gate exit 0
+(`MIT status=ported -> dispatchable`), dispatch gate exit 0 (`OURS on main` - Update route),
+precheck exit 3 (already-ported continuation, expected). Registry `main` head record **0.2.30**
+(28 `[[versions]]`, owner AdLf0208), no open fluxnetworks PR. The delivered package was
+re-measured at the gate: **224,150 B**, sha256 `378e92e9...c42`, manifest 0.2.30. Jar census
+re-derived from `FluxNetworks-1.21.1-8.0.0.jar`: 2 `flux_storage_recipe` rows (`bbb/"g g"/bbb`,
+six lower storages + two `c:glass_panes`) and 6 `config_wipe_recipe` rows (one device in, the
+same out), including `wipe_flux_plug.json` and `wipe_herculean_flux_storage.json`.
+
+### What changed
+
+| File | Change |
+|---|---|
+| `tools/parse_carry.py` | three modes for the `ctl inventory` held-components string: `components <stored> <network> <priority>` (stored_energy exact, device_config network + priority exact), `componentswiped <stored>` (stored kept, no device_config), `componentsplain` (neither) |
+| `tools/breakkeep_craft.py` | `wipe` takes the device item (default herculean), so the non-storage branch can be crafted too |
+| `tools/e2e.sh` | BK3 now reads the wiped storage's held components (`stored_energy 7654321L`, no `device_config`); BK4 sets each carried basic to priority 37 and reads the crafted upgrade's held components exactly (`stored_energy 600000L`, `device_config network 55 / priority 37`); new **CC2** wipes a configured plug (50000 FE, network 889, priority 37) and asserts its held components are empty; named inversion `SELFTEST=craft-components` flips the summed read; the PASS line gains the clauses |
+
+No source, data, asset or manifest change: `src/lib.rs` and `src/runtime.rs` are the delivered
+0.2.30 bytes, and the hosted ladder rebuilt the package twice byte-identical to the delivered file
+(`BUILD1 = BUILD2 = PACKAGE_SHA256 = 378e92e9...c42`, 224,150 B, `BUILD_CMP=identical`).
+
+### TDD mapping (no product code)
+
+The family rules are already unit-tested at this pin (`summed_energy_sums_only_the_carriers`,
+`a_loaded_joined_storage_carries_its_settings`, the wipe rules; 130 tests). This slice adds no
+production code, so there is no red unit test to write: the new in-game phase IS the test, and its
+fail-capability is the named inversion below (the inverted leg fails exactly at the summed read).
+The red-green order held in game: the exact assertions are written first, then the run either
+matches them or stops (it first stopped on the README drift, a harness/packaging defect, fixed below).
+
+### Hosted runs (gh-slice.sh; ROUTE_DECISION quoted)
+
+- **50446399339** - dispatched on `test/github-actions-fluxnetworks` @ `7cf4822`; ladder
+  success (130 tests, `fmt EXIT:0`, `clippy EXIT:0`), default e2e **PASS + EXIT:0**, inverted
+  `SELFTEST=craft-components` **FAIL + EXIT:1** at the summed read. Its package rebuild was
+  **223,824 B / `0cb6f880...`**, not the delivered bytes: `gh-slice.sh prepare` copies the port
+  subset without README, so the branch carried the slice-1 README and the package embedded it.
+  `gh-slice.sh mirror` deployed those bytes; `verify-sdk-package.py` then named the mismatch
+  (`package matches the tree: differs: README.md - rebuild from the final tree`).
+- Fix: the current README committed to the test branch (`1109c36`, `[skip ci]`), then a re-dispatch.
+- **50452008293** (final) - ladder success (130 tests), default e2e **PASS + EXIT:0**, inverted
+  `SELFTEST=craft-components` **FAIL + EXIT:1**; the package rebuilt **224,150 B /
+  `378e92e9...c42`**, byte-identical to the delivered one, and `mirror` re-deployed it.
+
+`ROUTE_DECISION backend=github kind=full runner_label=ubuntu-24.04` (manual dispatch; the route
+had named `groundbox`, whose 60-minute per-job cap already cut this port's 1h9m e2e in run
+50421422347, so the slice ran on the Tier G primary). The named-selftest dispatch used the manual
+template form (`gh workflow run -f selftest_name=craft-components`) because `gh-slice.sh dispatch`
+has no `selftest_name` input.
+
+### In-game proof (final run 50452008293; default leg and named inverted leg)
+
+Default leg, verbatim (the new reads):
+
+```
+  wiped storage held components: {"fluxnetworks:stored_energy":7654321L,"minecraft:block_entity_data":{energy:7654321,id:"fluxnetworks:herculean_flux_storage"}}
+  crafted upgrade held components: {"fluxnetworks:device_config":{limit:20000,network_id:55,priority:37,surge_mode:0b},"fluxnetworks:stored_energy":600000L,"minecraft:block_entity_data":{energy:600000,id:"fluxnetworks:herculean_flux_storage",limit:20000,network_id:55,priority:37,surge_mode:0b}}
+  wiped plug held components: 
+```
+
+The inverted leg ends:
+
+```
+  SELFTEST(craft-components): expecting the crafted upgrade NOT to read stored_energy 600000 (this must fail)
+FAIL: SELFTEST inverted-craft-components: the crafted upgrade parsed stored_energy 600000 from six 100000 basics, as it should (selftest: must fail)
+EXIT:1
+```
+
+The same run's `/data get` readback of the crafted stack (selftest log) agrees independently:
+`device_config {network_id: 55, surge_mode: 0b, limit: 20000, priority: 37}`,
+`stored_energy: 600000L`, payload `energy: 600000`, `priority: 37`.
+
+### Coverage (slice 3's open row, closed)
+
+| Family | State | Where |
+|---|---|---|
+| upgrade assemble: stored-energy sum | **tested** | BK4: the crafted stack's held components parse `stored_energy 600000L` from six basics at 100000 FE each (payload energy 600000 too) |
+| upgrade assemble: device-config copy | **tested** | BK4: parsed `device_config{network_id:55, priority:37, limit:20000, surge_mode:0b}` copied from the first carrier |
+| wipe assemble: storage keeps energy, config gone | **tested** | BK3: held components parse `stored_energy 7654321L`, no `device_config`; the placed successor reads 7654321/none |
+| wipe assemble: non-storage loses config and energy | **tested** | CC2: a configured plug (50000 FE, network 889, priority 37) wiped -> held components empty |
+| the assertion is fail-capable under a named family | **tested** | run 50452008293 `SELFTEST=craft-components`: FAIL + `EXIT:1` at the summed read |
+| slice 3's row `blocked(ctl-component-readback)` | **closed** | this slice (the readback exists since slice 4) |
+| curios slots | `blocked(no-curio-surface)` | unchanged row |
+
+### Deviations
+
+1. **Evidence-only slice.** No behaviour changed against 0.2.30, so no bump and no publishing;
+   the package the final hosted ladder rebuilt is byte-identical to the delivered one.
+2. **No new unit test** (TDD mapping above): the family rules are already unit-tested and a
+   test-only edit to the packed `runtime.rs` would change package bytes without behaviour.
+3. **README drift, fixed at the source:** `prepare` does not copy README; the first run's package
+   embedded the branch's slice-1 README and `mirror` deployed it. The current README was committed
+   to the test branch and the final run rebuilt the delivered bytes. The delivered `.hmod` is
+   again 224,150 B / `378e92e9...c42`.
+4. **The plug wipe is the differential of the storage branch:** a storage wipe keeps its stored
+   energy, a plug wipe carries nothing - one assemble rule, both sides observed.
+
+Skills: superpowers/using-superpowers, writing-plans, test-driven-development, systematic-debugging, verification-before-completion; BeautifulRust/rust-best-practices
+
+Visual: screenshots read-open 2 frame(s), sha256 b88e872cb851c9e5a0732d48284bc304be3707399e25aa9c9d2a7e8d7ad738fe (breakkeep-restored), 11a3b900c8557616db42b11f08bb48f4eee48b305e0a731980385b309cd79834 (breakkeep-empty), verdict recorded (breakkeep-restored shows the placed herculean storage at the crosshair with the chat overlay reading 5000000/16000000 FE, network 6060, priority -999979, matching the BK5 parsed assertion; breakkeep-empty is the same camera with the nearest block removed, so the two frames differ as the harness asserts; the new craft-component phases are parsed-number assertions and make no visual claim), PNGs deleted
+
+CI: backend=github (ROUTE_DECISION backend=github kind=full runner_label=ubuntu-24.04 override=manual-dispatch; the route had named groundbox, whose 60-min per-job cap already cut this port's 1h9m e2e in run 50421422347); single backend: no other backend tried
+
+### Changelog
+
+> No version - evidence only. The crafted upgrade/wipe components are now observed in game: six
+> carried basics (100000 FE, network 55, priority 37) upgraded to a herculean whose parsed held
+> components read stored_energy 600000L and device_config network 55 / priority 37; a wiped
+> storage kept stored_energy 7654321L with no device_config, and a wiped configured plug carried
+> nothing. The SELFTEST=craft-components inversion fails EXIT:1 as required. Package unchanged at
+> 224150 B, sha256 378e92e92e8cf3597d187c14f405cae378860739a3303815f73ca047c21a2c42.
+
+### Package
+
+- Delivered `fluxnetworks.hmod` **224,150 B**, sha256
+  `378e92e92e8cf3597d187c14f405cae378860739a3303815f73ca047c21a2c42`, version inside
+  **0.2.30**, 135 entries, no packed `Cargo.lock`.
+- Hosted run 50452008293 rebuilt it twice byte-identical, `check` EXIT:0 and `fits`
+  (`7ec3f5b made for`) EXIT:0; `gh-slice.sh mirror` deployed those exact bytes.
+
+## Next slice
+
+**Controller surge isolated in game** (slice 40's row: "controller surge | same path, not
+isolated in game | `set_device_flag` accepts the controller as `/priority` does; no controller leg
+toggles it"). Fits `machines` (the existing `/surge` command, the controller readout and its saved
+byte, no new surface). In game: place a controller, join it to a network, run
+`ctl chat "/fluxnetworks surge on <controller pos>"` and assert `ctl chat "/fluxnetworks info
+<controller pos>"` parses `priority 100000`, then `surge off` and assert the user priority is back;
+relaunch the world and assert the parsed priority still answers the saved byte; a
+`SELFTEST=controller-surge` family inversion flips the on-read.
+
+## Slice 43 - controller surge isolated in game (evidence-only, still 0.2.30)
+
+**Pin:** Horizon `7ec3f5b46c2cd06bff377e8080bffef3e7edff19` + horizon-mixins
+`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`, launcher 0.2.110, `package_format` 6,
+`content_api` "0.2". **Version unchanged: 0.2.30** (evidence-only: no product byte changed).
+Class `content`, tier `machines`, licence MIT rank 0. No publishing in this slice.
+
+### Gate first (cites, before any edit)
+
+Evidence: `ports/_shared/evidence/fluxnetworks/controllersurge/gate.md`. Licence gate exit 0
+(`MIT status=ported -> dispatchable`), dispatch gate exit 0 (`OURS on main` - Update route).
+Registry `main` head record **0.2.30** (28 `[[versions]]`, owner AdLf0208) and no open
+fluxnetworks PR on GitHub. The delivered package was re-measured at the gate: **224,150 B**,
+sha256 `378e92e9...c42`, manifest 0.2.30. Jar census re-derived from
+`FluxNetworks-1.21.1-8.0.0.jar`: `TransferHandler`, `FluxControllerHandler` (+
+`$WirelessHandler`), `TileFluxController`, `FluxControllerBlock`, `IFluxController` and
+`FluxCommands` are present; `TransferHandler` carries the `surge_mode` key / `setSurgeMode`
+(`getPriority()` = `mSurgeMode ? PRI_GAIN_MAX : mPriority`), and `FluxCommands` has no surge
+word, so the command is the port's surface for upstream's configurator switch.
+
+### What changed
+
+| File | Change |
+|---|---|
+| `tools/e2e.sh` | **CS1** places a controller at 6,100,20, joins it to network 4343, sets user priority 37, and asserts `info` parses 37, `surge on` parses 100000, `surge off` parses 37 again; **CS2** leaves it surged, quits and relaunches the SAME world with no surge command re-issued, asserts the parsed priority is still 100000 (the saved `surge_mode` byte), then toggles off to 37; `SELFTEST=controller-surge` inverts the on-read; the PASS line gains the controller clause. Also: `bk_break` retries drop collection until the broken device's item count rises and never chases a drop off the arena, and the arena floor/air margin extends to -12..28 (the two red runs below). |
+
+No source, data, asset or manifest change: `src/lib.rs` and `src/runtime.rs` are the delivered
+0.2.30 bytes, and the final hosted ladder rebuilt the package twice byte-identical to the
+delivered file (`PACKAGE_SIZE=224150`, `PACKAGE_SHA256 = BUILD1_SHA256 = BUILD2_SHA256 = 378e92e9...c42`,
+`BUILD_CMP=identical`, `CHECK_EXIT=0`, `FITS_EXIT=0`).
+
+### TDD mapping (no product code)
+
+The family rules are already unit-tested at this pin
+(`a_controller_read_from_its_compound_keeps_its_config` asserts the controller status line
+answers `priority 100000` from `surge_mode:1b` and the user priority otherwise;
+`the_surge_patch_round_trips_into_the_device_priority`; `the_surge_toggle_reads_on_and_off`;
+the controller carry rules; 130 tests). This slice adds no production code, so there is no red
+unit test to write: the new in-game phase IS the test, and its fail-capability is the named
+inversion, which fails exactly at the on-read (`SELFTEST=controller-surge`, `EXIT:1`, below),
+plus the persistence differential (the post-relaunch read answers the saved byte with no
+command re-issued).
+
+### Hosted runs (gh-slice.sh; route quoted)
+
+- **50457260481** (branch head `bf2f45b`): ladder success; e2e **FAIL + EXIT:1** at CC2 - the
+  broken plug's drop was not collected after the single pickup window (it had ejected past the
+  old arena edge). Its package rebuild was **223,824 B / `0cb6f880...`**: `prepare` re-cuts the
+  branch from `main` and does not copy README, so the package embedded main's slice-1 README.
+  The port's delivered file was restored from the `fluxnetworks-0.2.30` release asset
+  (224,150 B / `378e92e9...c42`).
+- **50460168819** (head `2f3dc07`, the current README committed to the branch with `[skip ci]`):
+  ladder success; e2e **FAIL + EXIT:1** in BK4's carried-basics loop - the first
+  retry-collection version teleported one block east of a cell at the arena edge, the player
+  fell from y=100 to the ground and died, losing three carried basics. Package rebuilt to the
+  delivered bytes (224,150 B / `378e92e9...c42`). Harness fixed: the arena gets a 4-block
+  margin and the retry never chases an off-arena drop.
+- **50462138042** (final, head `bca0c30`): **success** - ladder success (130 tests, `fmt
+  EXIT:0`, `clippy EXIT:0`), default e2e **PASS + EXIT:0** with the CS clauses, inverted
+  `SELFTEST=controller-surge` **FAIL + EXIT:1** at the on-read (marker present), package
+  rebuilt 224,150 B / `378e92e9...c42` twice identical and deployed by `mirror`.
+
+`ROUTE_DECISION backend=github kind=full runner_label=ubuntu-24.04 override=manual-dispatch`
+(the route named GitHub with the GH queue at 23 queued >= 20, Cloudflare platform-ineligible
+for slice kinds, Sengi credits-exhausted, Groundbox at capacity and the CircleCI token
+invalid). The named-selftest dispatch used the manual template form (`gh workflow run ...
+-f selftest_name=controller-surge`) because `gh-slice.sh dispatch` has no `selftest_name`
+input.
+
+### In-game proof (final run 50462138042; default leg and named inverted leg)
+
+Default leg, verbatim (the controller lines):
+
+```
+  controller user priority: Flux Controller at 6,100,20: 0/800000 FE (network 4343, limit 800000 FE/t, priority 37, wants 0, stats in=0 out=0 plugs=0 points=0 controllers=1 storages=0 buffer=0 stored=0, t=7555)
+  surge(6,100,20) = Flux Controller at 6,100,20: 0/800000 FE (network 4343, limit 800000 FE/t, priority 100000, wants 0, stats in=0 out=0 plugs=0 points=0 controllers=1 storages=0 buffer=0 stored=0, t=7564)
+  controller surged priority: 100000
+CONTROLLER-SURGE-ON: /fluxnetworks surge on raised the joined controller from the parsed user priority 37 to the gain priority 100000
+  surge(6,100,20) = Flux Controller at 6,100,20: 0/800000 FE (network 4343, limit 800000 FE/t, priority 37, wants 0, stats in=0 out=0 plugs=0 points=0 controllers=1 storages=0 buffer=0 stored=0, t=7582)
+  controller restored priority: Flux Controller at 6,100,20: 0/800000 FE (network 4343, limit 800000 FE/t, priority 37, wants 0, stats in=0 out=0 plugs=0 points=0 controllers=1 storages=0 buffer=0 stored=0, t=7590)
+CONTROLLER-SURGE-OFF: /fluxnetworks surge off dropped the controller back to the parsed user priority 37
+  surge(6,100,20) = Flux Controller at 6,100,20: 0/800000 FE (network 4343, limit 800000 FE/t, priority 100000, wants 0, stats in=0 out=0 plugs=0 points=0 controllers=1 storages=0 buffer=0 stored=0, t=7599)
+  relaunched world FluxNetworksWPFresh; issuing no surge command from here
+  controller after the relaunch: Flux Controller at 6,100,20: 0/800000 FE (network 4343, limit 800000 FE/t, priority 100000, wants 0, stats in=0 out=0 plugs=0 points=0 controllers=1 storages=0 buffer=0 stored=0, t=7711)
+  surge(6,100,20) = Flux Controller at 6,100,20: 0/800000 FE (network 4343, limit 800000 FE/t, priority 37, wants 0, stats in=0 out=0 plugs=0 points=0 controllers=1 storages=0 buffer=0 stored=0, t=7721)
+CONTROLLER-SURGE-PERSISTED: after relaunching the same world with no surge command re-issued, the controller still parsed priority 100000 (its saved surge_mode byte), and surge off restored the user priority 37
+```
+
+The named inverted leg, verbatim tail:
+
+```
+  SELFTEST(controller-surge): expecting the controller NOT to read the gain priority 100000 after surge on (this must fail)
+FAIL: SELFTEST inverted-controller-surge: the controller read priority 100000 after surge on, as it should (selftest: must fail)
+EXIT:1
+```
+
+Logs mirrored to `ports/_shared/evidence/github-actions-probes/fluxnetworks/run-50462138042/`
+and copied to `evidence/fluxnetworks-e2e/e2e-controllersurge-gh-{launcher,selftest}.log`
+(`check-e2e-logs.py --strict` green below).
+
+### Coverage (slice 40's controller row, closed)
+
+| Family | State | Where |
+|---|---|---|
+| controller surge: on answers the gain priority, off the user priority | **tested** | CS1: parsed 37 -> 100000 -> 37 on the joined controller |
+| the readout answers the saved byte after a relaunch | **tested** | CS2: still 100000 after quit+relaunch with no command re-issued, then 37 |
+| the on-read is fail-capable under a named family | **tested** | run 50462138042 `SELFTEST=controller-surge`: FAIL + `EXIT:1` with the required marker |
+| curios slots | `blocked(no-curio-surface)` | unchanged row |
+
+### Deviations
+
+1. **Evidence-only slice.** No behaviour changed against 0.2.30, so no bump and no publishing:
+   the final hosted ladder rebuilt the package byte-identical to the delivered one.
+2. **No new unit test** (TDD mapping above): the controller surge rules are already
+   unit-tested and a test-only edit to the packed `runtime.rs` would change package bytes
+   without behaviour.
+3. **The two red runs are kept as harness evidence**, not hidden: 50457260481 exposed a
+   collection window that could miss a drop ejected past the arena edge; 50460168819 proved
+   the first retry version could walk the player off the platform (death, lost basics). The
+   final harness has the widened arena margin and a safe retry. Neither was a product defect.
+4. **README drift, fixed at the source:** `prepare` re-cuts the branch from `main` and does not
+   copy README; the current README was committed to `test/github-actions-fluxnetworks`
+   (`[skip ci]`) and the final run rebuilt the delivered bytes.
+5. **No visual claim for the CS phases**: they assert parsed numbers only. Two exported frames
+   were read-open (below); the rest stay hashed in `shots-manifest.txt`.
+
+Skills: superpowers/using-superpowers, writing-plans, test-driven-development, systematic-debugging, verification-before-completion; BeautifulRust/rust-best-practices
+
+Visual: screenshots read-open 2 frame(s), sha256 6c619c7c07f6acf11aae5970f39f5ab14b80d651eabaefab92334a2a44a5d7f1 (breakkeep-restored), 7ea84f53dd224de389ea71ea22d8a39de04bf89a09fc57d32ad4882cc6ee0a92 (arm-east-true), verdict recorded (breakkeep-restored shows the placed herculean storage with the chat overlay reading 5000000/16000000 FE, network 6060, priority -999979, matching BK5's parsed assertion; arm-east-true renders the plug from a low camera where the asserted east arm is not separable, so no directional visual claim is made; the CS phases are parsed-number assertions and make no visual claim), PNGs deleted
+
+CI: backend=github (ROUTE_DECISION backend=github kind=full runner_label=ubuntu-24.04 override=manual-dispatch; the route named GitHub with the GH queue at 23 queued >= 20, Cloudflare platform-ineligible for slice kinds, Sengi credits-exhausted, Groundbox at capacity and the CircleCI token invalid; the named-selftest dispatch used the manual template form because gh-slice.sh dispatch has no selftest_name input); single backend: no other backend tried
+
+### Changelog
+
+> No version - evidence only. Controller surge is now isolated in game: a joined controller at
+> user priority 37 parsed priority 100000 after /fluxnetworks surge on and 37 again after off,
+> and after a relaunch of the same world with no command re-issued the saved byte still
+> answered 100000 (then off restored 37). The SELFTEST=controller-surge inversion fails EXIT:1
+> as required. Package unchanged at 224150 B, sha256
+> 378e92e92e8cf3597d187c14f405cae378860739a3303815f73ca047c21a2c42.
+
+### Package
+
+- Delivered `fluxnetworks.hmod` **224,150 B**, sha256
+  `378e92e92e8cf3597d187c14f405cae378860739a3303815f73ca047c21a2c42`, version inside
+  **0.2.30**, 135 entries, no packed `Cargo.lock`.
+- Hosted run 50462138042 rebuilt it twice byte-identical, `check` EXIT:0 and `fits`
+  (`7ec3f5b made for`) EXIT:0; `gh-slice.sh mirror` deployed those exact bytes.
+
+## Next slice
+
+**The controller's surge bit carried through break and place, in game** (this slice's carry
+adjacent row: the controller carry is unit-tested - `controller_carry_patch` copies
+`network_id`/`priority`/`surge_mode`/`limit` into the drop's `device_config` - but no in-game
+leg breaks a surged controller and reads its carried components). Fits `machines` (the existing
+break/keep machinery and the ctl component readback, no new surface). In game: place a
+controller, join it to a network, set priority 37, run
+`ctl chat "/fluxnetworks surge on <pos>"`, assert `ctl chat "/fluxnetworks info <pos>"` parses
+`priority 100000`, break it in survival, and assert `ctl inventory` parses the held stack's
+`fluxnetworks:device_config` with `surge_mode 1b`, `priority 37` and its network; place the
+successor and assert its parsed priority is 100000 again; a
+`SELFTEST=controller-surge-carry` family inversion flips the parsed `surge_mode` read.
+
+## Slice 44 - the controller's surge bit carried through break and place (evidence-only, still 0.2.30)
+
+**Pin:** Horizon `7ec3f5b46c2cd06bff377e8080bffef3e7edff19` + horizon-mixins
+`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`, launcher 0.2.110, `package_format` 6,
+`content_api` "0.2". **Version unchanged: 0.2.30** (evidence-only: no product byte changed).
+Class `content`, tier `machines`, licence MIT rank 0. No publishing in this slice.
+
+### Gate first (cites, before any edit)
+
+Evidence: `ports/_shared/evidence/fluxnetworks/controllersurgecarry/gate.md`. Licence gate exit 0
+(`MIT status=ported -> dispatchable`), dispatch gate exit 0 (`OURS on main` - Update route).
+Registry `main` head record **0.2.30** (28 `[[versions]]`, owner AdLf0208) and no open
+fluxnetworks PR. The delivered package was re-measured at the gate: **224,150 B**, sha256
+`378e92e9...c42`, manifest 0.2.30. Jar census re-derived from `FluxNetworks-1.21.1-8.0.0.jar`
+(398 files): the controller loot table copies `device_config` + `stored_energy` from the block
+entity, `TransferHandler` carries `surge_mode` (`getPriority()` = `mSurgeMode ? PRI_GAIN_MAX :
+mPriority`) and `FluxCommands` has no surge word.
+
+### What changed
+
+| File | Change |
+|---|---|
+| `tools/parse_carry.py` | `surge_mode=` is reported for every mode; `config <network> [priority surge]` also checks the USER priority and the surge bit in `device_config` and the payload; new `configcomponents <network> <priority> <surge>` for the held-components string |
+| `tools/e2e.sh` | **CS3** after CS2: a controller at 4,100,20 joins 4545 at user priority 37, `surge on` parses 100000, a survival break's drop parses `device_config{network 4545, priority 37, surge_mode 1b}` (payload too) and the held-components string the same, and the successor placed at 2,100,20 parses priority 100000 again; `SELFTEST=controller-surge-carry` inverts the parsed surge_mode read; the PASS line gains the clause |
+
+No source, data, asset or manifest change: `src/lib.rs` and `src/runtime.rs` are the delivered
+0.2.30 bytes, and the hosted ladder rebuilt the package twice byte-identical to the delivered
+file (`PACKAGE_SIZE=224150`, `BUILD1_SHA256 = BUILD2_SHA256 = PACKAGE_SHA256 = 378e92e9...c42`,
+`BUILD_CMP=identical`, `CHECK_EXIT=0`, `FITS_EXIT=0`).
+
+### TDD mapping (no product code)
+
+The carry rule is already unit-tested at this pin (`controller_carry_patch` writes
+`network_id`/`priority`/`surge_mode`/`limit` into `device_config` and the payload;
+`carried_controller_with` keeps the user priority and the surge bit and drops an untouched
+controller; `a_controller_read_from_its_compound_keeps_its_config` pins the readout answering
+100000 for `surge_mode:1b`; 130 tests). This slice adds no production code, so there is no red
+unit test to write: the new in-game phase IS the test, and its fail-capability is the named
+inversion (`SELFTEST=controller-surge-carry`), which fails exactly at the parsed surge_mode read
+(`EXIT:1`, below). A test-only edit to the packed `runtime.rs` would change package bytes
+without behaviour, so none was made (slices 42/43 precedent).
+
+### Hosted runs (gh-slice.sh; route quoted)
+
+The RED and GREEN legs are the two e2e legs of one hosted run: **50468893686** on
+`test/github-actions-fluxnetworks` @ `8791c11` (the branch carries the exact slice bytes; the
+current README was committed to it first, as slice 43 records, because `prepare` re-cuts from
+`main` without README and the built package embeds it).
+
+- ladder success: **130 tests**, `fmt EXIT:0`, `clippy EXIT:0`.
+- default e2e: **PASS + EXIT:0** (the CS3 clause is in the PASS line).
+- inverted `SELFTEST=controller-surge-carry`: **FAIL + EXIT:1** at the on-read.
+- package rebuilt **224,150 B / `378e92e9...c42`** twice identical, `check` and `fits` exit 0,
+  and `gh-slice.sh mirror` deployed exactly the delivered bytes.
+
+`ROUTE_DECISION backend=github kind=full runner_label=ubuntu-24.04 override=manual-dispatch`.
+The route named GitHub as the queued fallback: its circuit was open on a queue-stalled run with
+20 queued; Cloudflare is platform-ineligible for slice kinds; Sengi was credits-exhausted;
+Groundbox at capacity; the CircleCI token invalid. The named-selftest dispatch used the manual
+template form (`gh workflow run ... -f selftest_name=controller-surge-carry`) because
+`gh-slice.sh dispatch` has no `selftest_name` input.
+
+### In-game proof (run 50468893686; default leg and named inverted leg)
+
+Default leg, verbatim (the CS3 lines):
+
+```
+== CS3: a surged controller carries surge_mode 1b and its user priority through break and place ==
+  surged controller before the break: Flux Controller at 4,100,20: 0/800000 FE (network 4545, limit 800000 FE/t, priority 100000, wants 0, stats in=0 out=0 plugs=0 points=0 controllers=1 storages=0 buffer=0 stored=0, t=7876)
+  carried fluxnetworks:flux_controller: energy=none network=4545 stored_energy=none has_config=1 block_entity_data=1
+  surged controller held components: {"fluxnetworks:device_config":{limit:800000,network_id:4545,priority:37,surge_mode:1b}}
+  restored surged controller: Flux Controller at 2,100,20: 0/800000 FE (network 4545, limit 800000 FE/t, priority 100000, wants 0, stats in=0 out=0 plugs=0 points=0 controllers=1 storages=0 buffer=0 stored=0, t=8154)
+CONTROLLER-SURGE-CARRY: a controller surged at user priority 37 kept surge_mode 1b and priority 37 in its drop's parsed device_config (network 4545), and the placed successor answered priority 100000 again
+```
+
+The named inverted leg, verbatim tail:
+
+```
+  carried fluxnetworks:flux_controller: energy=none network=4545 stored_energy=none has_config=1 block_entity_data=1
+  surged controller held components: {"fluxnetworks:device_config":{limit:800000,network_id:4545,priority:37,surge_mode:1b}}
+  SELFTEST(controller-surge-carry): expecting the carried controller NOT to read surge_mode 1 (this must fail)
+FAIL: SELFTEST inverted-controller-surge-carry: the carried controller parsed surge_mode 1b, as it should (selftest: must fail)
+EXIT:1
+```
+
+Logs mirrored to `ports/_shared/evidence/github-actions-probes/fluxnetworks/run-50468893686/`
+and copied to `evidence/fluxnetworks/controllersurgecarry/e2e-controllersurgecarry-gh-{launcher,selftest}.log`.
+
+### Coverage (the carry-adjacent row closed)
+
+| Family | State | Where |
+|---|---|---|
+| a surged controller's drop carries the surge bit and the USER priority | **tested** | CS3: `device_config` parsed `surge_mode 1b`, `priority 37`, `network 4545`; the payload agrees; the successor parses `priority 100000` |
+| the successor restores the surge read | **tested** | CS3: the placed controller at 2,100,20 parses priority 100000 (and network 4545) |
+| the carry is fail-capable under a named family | **tested** | run 50468893686 `SELFTEST=controller-surge-carry`: FAIL + `EXIT:1` at the surge_mode read |
+| curios slots | `blocked(no-curio-surface)` | unchanged row |
+
+### Deviations
+
+1. **Evidence-only slice.** No behaviour changed against 0.2.30, so no bump and no publishing:
+   the hosted ladder rebuilt the package byte-identical to the delivered one.
+2. **No new unit test** (TDD mapping above): the carry rules are already unit-tested and a
+   test-only edit to the packed `runtime.rs` would change package bytes without behaviour.
+3. **The optional `config` arguments** were added to the existing mode instead of a new one so
+   CB1's legacy call (`config 4242`) keeps working unchanged; `configcomponents` is a new mode
+   because the held-components string is a different input shape.
+4. **No visual claim for CS3**: it asserts parsed numbers only. Two exported frames were
+   read-open (below); the rest stay hashed in `shots-manifest.txt`.
+
+Skills: superpowers/using-superpowers, writing-plans, test-driven-development, systematic-debugging, verification-before-completion; BeautifulRust/rust-best-practices
+
+Visual: screenshots read-open 2 frame(s), sha256 f8299c23aa6cfcb67a9260146ac172b9d472cf545fd249aa4ca58c2dbb9e0370 (breakkeep-restored), daf145d8086a221eef0f2b749e1628ca0028dff9f0e2acec5161215322f3f884 (breakkeep-empty), verdict recorded (breakkeep-restored shows the placed herculean storage at the crosshair with the chat overlay reading 5000000/16000000 FE, network 6060, priority -999979, matching BK5's parsed assertion; breakkeep-empty is the same camera after that block was removed, so the pair differs as the harness asserts; CS3 asserts parsed numbers only and makes no visual claim), PNGs deleted
+
+CI: backend=github (ROUTE_DECISION backend=github kind=full runner_label=ubuntu-24.04 override=manual-dispatch; route rationale: GH queued fallback - its circuit open on a queue-stalled run and 20 queued; Cloudflare platform-ineligible for slice kinds; Sengi credits-exhausted; Groundbox at capacity; CircleCI token invalid); single backend: no other backend tried
+
+### Changelog
+
+> No version - evidence only. The controller's surge bit is now observed through break and
+> place: a controller surged at user priority 37 dropped a stack whose parsed `device_config`
+> read `surge_mode 1b` / `priority 37` / network 4545, and the placed successor parsed priority
+> 100000 again; the `SELFTEST=controller-surge-carry` inversion fails `EXIT:1` as required.
+> Package unchanged at 224150 B, sha256
+> 378e92e92e8cf3597d187c14f405cae378860739a3303815f73ca047c21a2c42.
+
+### Package
+
+- Delivered `fluxnetworks.hmod` **224,150 B**, sha256
+  `378e92e92e8cf3597d187c14f405cae378860739a3303815f73ca047c21a2c42`, version inside
+  **0.2.30**, 135 entries, no packed `Cargo.lock`.
+- Hosted run 50468893686 rebuilt it twice byte-identical, `check` EXIT:0 and `fits`
+  (`7ec3f5b made for`) EXIT:0; `gh-slice.sh mirror` deployed those exact bytes.
+
+## Next slice
+
+**The controller's charged buffer carried through break and place** (slice 6's row: "an empty
+buffer still carries config-only (CB1/CB2 green unchanged); a charged buffer now also carries
+its FE (unit-tested patch; no in-game charged-break leg)"). Fits `machines` (the same break/keep
+machinery, the ctl component readback and the existing energy command, no new surface). In game:
+place a controller beside a source storage and plug on a joined network, let its demand buffer
+fill to 800000 FE (parsed in `info`), break it in survival, assert `ctl inventory` parses the
+held stack's `fluxnetworks:stored_energy` 800000 and `minecraft:block_entity_data` energy 800000
+beside `device_config`, place the successor and assert `info` parses 800000/800000 FE again; a
+`SELFTEST=controller-charged-carry` family inversion flips the parsed stored_energy read.
+
+## Slice 45 - the charged controller's buffer through break and place, observed in game (evidence-only, still 0.2.30)
+
+**Pin:** Horizon `7ec3f5b46c2cd06bff377e8080bffef3e7edff19` + horizon-mixins
+`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`, launcher 0.2.110, `package_format` 6,
+`content_api` "0.2". **Version unchanged: 0.2.30** (evidence-only: a harness phase, two
+parser modes and their named family inversion, no `src/` change), so the delivered package
+is unchanged (`224,150 B`, sha256
+`378e92e92e8cf3597d187c14f405cae378860739a3303815f73ca047c21a2c42`) and both hosted runs
+rebuilt it twice byte-identical and deployed the same sha. Class `content`, tier
+`machines`, licence MIT rank 0. No publishing in this slice.
+
+The scoped goal, verbatim from the previous tail `## Next slice`:
+
+> **The controller's charged buffer carried through break and place** (slice 6's row: "an
+> empty buffer still carries config-only (CB1/CB2 green unchanged); a charged buffer now
+> also carries its FE (unit-tested patch; no in-game charged-break leg)"). Fits `machines`
+> (the same break/keep machinery, the ctl component readback and the existing energy
+> command, no new surface). In game: place a controller beside a source storage and plug
+> on a joined network, let its demand buffer fill to 800000 FE (parsed in `info`), break it
+> in survival, assert `ctl inventory` parses the held stack's `fluxnetworks:stored_energy`
+> 800000 and `minecraft:block_entity_data` energy 800000 beside `device_config`, place the
+> successor and assert `info` parses 800000/800000 FE again; a
+> `SELFTEST=controller-charged-carry` family inversion flips the parsed stored_energy read.
+
+### Gate first (cites, before any edit)
+
+- `licence-gate.py fluxnetworks` -> `fluxnetworks: MIT  status=ported -> dispatchable`
+  (exit 0); `dispatch-gate.py fluxnetworks` -> `fluxnetworks: licence -> MIT: ok` and
+  `fluxnetworks: registry -> OURS on main (status=ported): publish an Update, never an Add`
+  (exit 0).
+- `check-skills.py --brief var/migration/brief-slice-fluxnetworks-topup.md` ->
+  `SKILLS GATE: PASS` (exit 0).
+- Manifest re-measured before any edit: `version = "0.2.30"`, `horizon = 7ec3f5b...`,
+  `mixins = e59da90...`, `game = "26.3"`. Delivered package **224,150 B**,
+  sha256 `378e92e9...c42` (version inside 0.2.30).
+- Registry state from `gh` before acting: `mods/fluxnetworks.toml` on `main` heads
+  **0.2.30** (published 2026-12-19; the 0.2.29/0.2.26 records follow it) and
+  `gh pr list --search fluxnetworks --state open` -> `[]` (no open PR). **0.2.31 unused**;
+  this slice makes no version, so it stays unused. No PR is opened or touched by this job.
+- Author repo `AdLf0208/flux_networks`, branch `test/github-actions-fluxnetworks`:
+  `gh-slice.sh prepare` re-cut it from `main` (`BRANCH_SHA=2a99928`), and the port's
+  `README.md` (packed - the branch copy must equal it or the hosted package differs from
+  the delivered one, slice 33's trap) was synced on top with `[skip ci]` (head
+  **`9fc148d`**).
+- Jar census re-derived from `FluxNetworks-1.21.1-8.0.0.jar` (read only, no decompile):
+  `data/fluxnetworks/loot_table/blocks/flux_controller.json` copies
+  `fluxnetworks:device_config` + `fluxnetworks:stored_energy` from the block entity
+  (`minecraft:copy_components`, `source: block_entity`), and the controller classes
+  (`FluxControllerHandler`, `TileFluxController`) are in the jar.
+
+### Upstream model (analysis; clean-room rewrite)
+
+The controller is an `IFluxPoint` whose handler holds the wireless demand buffer
+(`mBuffer`, persisted as the block entity's `energy`, initial limit `defaultLimit`
+800,000) - the slice-6 gate's reading, re-cited from the same public MIT repo
+(`SonarSonic/Flux-Networks` 1.21 @ `ea8b6e0`). Its loot table copies the buffer out as
+`stored_energy` and the settings as `device_config`; placement merges them back. The port
+implements exactly that (`controller_carry_patch` writes `stored_energy` and the payload
+`energy` only while the buffer holds FE; `carried_controller_with` clamps). What was
+missing is the in-game observation, not the rule.
+
+### What changed (harness only, no product bytes)
+
+| File | Change |
+|---|---|
+| `tools/e2e.sh` | **CB3** right after WC2 (controllerJ at 11,100,20 is full from WC1 and WC2's flip leaves it untouched with the wireless off): asserts the parsed `800000/800000 FE` before the break, survival-breaks it, parses the drop, places the successor back at the same cell and asserts `800000/800000 FE` and network 77 again; a `SELFTEST=controller-charged-carry` inversion of the parsed `stored_energy`; the PASS line gains the clause |
+| `tools/parse_carry.py` | `configenergy <network> <energy>` (device_config + payload energy + stored_energy all exact) and `configenergycomponents <network> <energy>` (the `ctl inventory` held-components string: device_config network + stored_energy) |
+
+No `src/`, data, asset or manifest change: `src/lib.rs` and `src/runtime.rs` are the
+delivered 0.2.30 bytes.
+
+### TDD red then green (hosted)
+
+| Run | Input | Verdict |
+|---|---|---|
+| **50477057666** (red first, family) @ `9fc148d` | `selftest_name=controller-charged-carry` | default leg **PASS + EXIT:0** (the new CB3 clause in the PASS line); the family inverted leg **FAIL + EXIT:1** at `FAIL: SELFTEST inverted-controller-charged-carry: the carried controller parsed stored_energy 800000, as it should (selftest: must fail)` |
+| **50481484990** (green) @ `9fc148d` | `selftest_name=1` | default leg **PASS + EXIT:0**; the generic inverted leg **FAIL + EXIT:1** at `FAIL: SELFTEST inverted-networkscap-first: the first join read network 901 under maximumPerPlayer=1, as it should (selftest, must fail)` (the standing earliest inversion) |
+
+The family run is the fail-capability proof: the exact `stored_energy` read that would
+catch a lost buffer is what fails under the inversion, and the workflow requires the
+`(selftest: must fail)` marker before it accepts the inverted leg.
+
+Ladder (both runs; logs in
+`../_shared/evidence/github-actions-probes/fluxnetworks/run-<id>/`): fmt `EXIT:0`,
+clippy `EXIT:0` (0 warnings), unit `EXIT:0` (**130 passed**, 0 failed - unchanged, no
+new unit test: the rules are already unit-tested since slice 6 and a test-only edit to
+the packed `runtime.rs` would change package bytes without behaviour, slices 42-44
+precedent), native build on the released launcher 0.2.110 `EXIT:0`
+(`native-7ec3f5b-86c8b71a13a2 built and selected for its instance.`), package x2
+`BUILD_CMP=identical`, `CHECK_EXIT=0`, `FITS_EXIT=0` (`7ec3f5b made for`).
+
+Route (quoted at dispatch): `GH queued: GH unavailable: circuit-open: queue-stalled ...
+GH queued backlog 38 >= 20; Cloudflare ineligible (platform boundary); Sengi
+unavailable (credits-exhausted); Groundbox unavailable (held:free_minutes_used);
+CircleCI token invalid/suspended` -> GitHub queued fallback, manual dispatch on
+`ubuntu-24.04` (`gh-slice.sh dispatch` has no `selftest_name` input, the manual
+template form is used).
+
+### In-game proof (hosted run 50481484990, default leg, verbatim)
+
+```
+== CB3: a charged controller carries its 800000 FE demand buffer through break and place ==
+  charged controller before the break: Flux Controller at 11,100,20: 800000/800000 FE (network 77, limit 800000 FE/t, priority 0, wants 0, stats in=0 out=0 plugs=1 points=0 controllers=1 storages=0 buffer=800000 stored=0, t=9337)
+  carried fluxnetworks:flux_controller: energy=800000 network=77 stored_energy=800000 has_config=1 block_entity_data=1
+  charged controller held components: {"fluxnetworks:device_config":{limit:800000,network_id:77,priority:0,surge_mode:0b},"fluxnetworks:stored_energy":800000L}
+  restored charged controller: Flux Controller at 11,100,20: 800000/800000 FE (network 77, limit 800000 FE/t, priority 0, wants 0, stats in=0 out=0 plugs=1 points=0 controllers=1 storages=0 buffer=800000 stored=0, t=9527)
+CONTROLLER-CHARGED-CARRY: a controller holding 800000 FE in its demand buffer kept it through a survival break - the drop parsed stored_energy 800000 and payload energy 800000 beside device_config (network 77) - and its placed successor parsed 800000/800000 FE again
+```
+
+### Coverage (slice 6's row, resolved)
+
+| Family | State | Where |
+|---|---|---|
+| controller's charged buffer carried through a break | **tested** | CB3: drop parsed `stored_energy 800000` + payload `energy 800000` + `device_config` network 77, held components the same two components |
+| successor restores the buffer | **tested** | CB3: placed controller parses `800000/800000 FE`, network 77 |
+| empty buffer stays config-only | tested (slice 5) | CB1/CB2 green in the same runs |
+| the stored_energy read is fail-capable under a named family | **tested** | run 50477057666 `SELFTEST=controller-charged-carry`: FAIL + `EXIT:1` with the required marker |
+| curios slots | `blocked(no-curio-surface)` | unchanged row |
+
+### Upstream defect check
+
+None found: carrying the buffer as `stored_energy` + the payload `energy` is upstream's
+loot shape, kept faithfully and now observed.
+
+### Deviations
+
+1. **Evidence-only, no version**: the product already carried the charged buffer; only
+   the in-game observation and its named inversion were missing.
+2. **The payload `energy` is asserted on the `/data get entity @s Inventory` line, not
+   on `ctl inventory`**: the held-components view omits `minecraft:block_entity_data`
+   (measured, slice 39), so `ctl inventory` proves `stored_energy` + `device_config`
+   while the payload comes from the data-get reply (`bk_parse`). Both are the same stack.
+3. **The rig is the WC charging rig** (controllerJ at 11,100,20, network 77): the tail
+   named no rig, and this controller is the one that reaches a full 800000 FE demand
+   buffer in game (WC1 filled it; WC2's flip leaves it standing). The successor is placed
+   back in the same cell so every later wireless leg runs against the same controller.
+4. **Visual**: 4 frames were read-open this session; the breakkeep pair is the only pair
+   with an attributable differential (below). The rest stay hashed in
+   `shots-manifest.txt`.
+
+Skills: superpowers/using-superpowers, writing-plans, test-driven-development, systematic-debugging, verification-before-completion; BeautifulRust/rust-best-practices
+
+Visual: screenshots read-open 4 frame(s), sha256 d30266e4ba5cf846fb880e01984accd8a644febd1eb4a34890550ba45b6b1c83 (breakkeep-restored), 14a2e4905cfa308758d84b762faa43b0fa0d427bc47734a1539ee66c2e7809d3 (breakkeep-empty), f9da1bfd33a8a1f152cbc584467b4f16ecd20a48cbc594a78f1232743977a06e (arm-east-true), d84032ba41c43501550558d6b4ccfb8cc83d719b2ab10d7897c5ca7d946fb33d (arm-east-disarmed), verdict recorded (breakkeep-restored shows the placed herculean storage at the crosshair with the chat overlay reading 5000000/16000000 FE, network 6060, priority -999979, matching BK5's parsed assertion, while breakkeep-empty is the same camera with that cell removed - the pair is a clear differential; the east-arm pair renders the plug but the 1/16 arm plate is not separable from the neighbour's face at that camera, so no directional claim is made for it beyond render presence; CB3 itself asserts parsed numbers only and makes no visual claim), PNGs deleted
+
+CI: backend=github (ROUTE_DECISION backend=github kind=full runner_label=ubuntu-24.04 override=manual-dispatch; the route named the GH queued fallback - circuit open on a queue-stalled run and 38 queued, Cloudflare platform-ineligible for slice kinds, Sengi credits-exhausted, Groundbox held/free-minutes-used, CircleCI token invalid); single backend: no other backend tried
+
+## Next slice
+
+**The security records persist across a world relaunch** (slice 31's row
+`password persistence across a relaunch | unit-tested | the store round-trip; no
+relaunch leg`): `security.tsv` (owner, members with access levels, security level and
+password) loads at `server_started` and flushes at close, but no leg has ever relaunched a
+world and re-read it. Fits `machines` (the existing security rig and store parser, no new
+surface). In game: on the owner's PRIVATE network 7001 grant the LAN guest USER and set
+network 7002 ENCRYPTED with a password, quit and relaunch the same world, then assert the
+guest's `info` on 7001 still answers (membership loaded, no command re-issued) and its
+join to 7002 is refused without the password and accepted with it, while a fresh BLOCKED
+guest is still refused; a `SELFTEST=security-persist` family inversion flips the
+post-relaunch membership read.
+
+## Slice 46 - the security records persist across a world relaunch, observed in game (evidence-only, still 0.2.30)
+
+**Pin:** Horizon `7ec3f5b46c2cd06bff377e8080bffef3e7edff19` + horizon-mixins
+`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`, launcher 0.2.110, `package_format` 6,
+`content_api` "0.2". **Version unchanged: 0.2.30** (evidence-only: harness phases only, no
+`src/` change), so the delivered package is unchanged (`224,150 B`, sha256
+`378e92e92e8cf3597d187c14f405cae378860739a3303815f73ca047c21a2c42`) and both hosted runs
+rebuilt it twice byte-identical and deployed the same sha. Class `content`, tier
+`machines`, licence MIT rank 0. No publishing in this slice.
+
+The scoped goal, verbatim from the previous tail `## Next slice`:
+
+> **The security records persist across a world relaunch** (slice 31's row
+> `password persistence across a relaunch | unit-tested | the store round-trip; no
+> relaunch leg`): `security.tsv` (owner, members with access levels, security level and
+> password) loads at `server_started` and flushes at close, but no leg has ever relaunched a
+> world and re-read it. Fits `machines` (the existing security rig and store parser, no new
+> surface). In game: on the owner's PRIVATE network 7001 grant the LAN guest USER and set
+> network 7002 ENCRYPTED with a password, quit and relaunch the same world, then assert the
+> guest's `info` on 7001 still answers (membership loaded, no command re-issued) and its
+> join to 7002 is refused without the password and accepted with it, while a fresh BLOCKED
+> guest is still refused; a `SELFTEST=security-persist` family inversion flips the
+> post-relaunch membership read.
+
+### Gate first (cites, before any edit)
+
+- `licence-gate.py fluxnetworks` -> `fluxnetworks: MIT  status=ported -> dispatchable`
+  (exit 0); `dispatch-gate.py fluxnetworks` -> `fluxnetworks: licence -> MIT: ok` and
+  `fluxnetworks: registry -> OURS on main (status=ported): publish an Update, never an Add`
+  (exit 0).
+- `check-skills.py --brief var/migration/brief-slice-fluxnetworks-topup.md` ->
+  `SKILLS GATE: PASS` (exit 0).
+- Manifest re-measured before any edit: `version = "0.2.30"`, `horizon = 7ec3f5b...`,
+  `mixins = e59da90...`, `game = "26.3"`. Delivered package **224,150 B**,
+  sha256 `378e92e9...c42` (version inside 0.2.30).
+- Registry state from `gh` before acting: `mods/fluxnetworks.toml` on `main` heads
+  **0.2.30** (published 2026-12-19) and no open `submit/fluxnetworks-*` PR. **0.2.31 unused**;
+  this slice makes no version, so it stays unused. No PR is opened or touched by this job.
+- Jar census re-derived from `FluxNetworks-1.21.1-8.0.0.jar` (read only, no decompile, sha256
+  `29e511b2...d3a6`): `api/network/{AccessLevel,NetworkMember,SecurityLevel}.class`,
+  `common/connection/{FluxNetwork,ServerFluxNetwork}.class` and `common/data/FluxPlayerData.class`
+  are carried; `neoforge.mods.toml` still says `license="MIT"`, `version="8.0.0"`.
+
+### Upstream model (analysis; clean-room rewrite)
+
+Upstream keeps each network's security in the level SavedData (`mSecurityLevel`, `mPassword`,
+the member map with the owner as OWNER, `ServerFluxNetwork.writeCustomTag`). This port keeps
+the same fields in `<save>/horizon-mod-data/fluxnetworks/security.tsv`
+(`format_security_store`/`parse_security_store`, unit-tested), loads it at `server_started`
+and flushes it at close (`src/lib.rs`). What was missing was the observation that the file is
+the state after a relaunch, not just a round-trip of itself.
+
+### What changed (harness only, no product bytes)
+
+| File | Change |
+|---|---|
+| `tools/e2e.sh` | **SP0-SP3** after PW1 (the security rig 23,100,18 on 7001 PRIVATE with the LAN guest USER, 7002 ENCRYPTED hunter2): the store parsed and hashed, the host world quit/relaunched and the LAN guest relaunched with **no security or member command re-issued**, the guest's 7001 info answering again, the 7002 password join (required/invalid/accepted) on a fresh unlinked plug at 0,120,0, and a recordless guest still refused before USER is restored; a `SELFTEST=security-persist` inversion of the post-relaunch membership read; the PASS line gains the clause |
+
+No `src/`, data, asset or manifest change: `src/lib.rs` and `src/runtime.rs` are the
+delivered 0.2.30 bytes (no new unit test: the store rules are unit-tested since slice 31 and
+a test-only edit to the packed `runtime.rs` would change package bytes without behaviour,
+the slices 42-45 precedent; the family inversion is the fail-capability proof).
+
+### TDD red then green (hosted)
+
+| Run | Input | Verdict |
+|---|---|---|
+| **50495651816** (family first) @ `45f672c` | `selftest_name=security-persist` | default leg **PASS + EXIT:0**; inverted leg **FAIL + EXIT:1** at `FAIL: SELFTEST inverted-security-persist: the guest's info answered on the owner's private 7001 after the relaunch, as it should (selftest: must fail)`. SP3's restore read was `NO-INFO` (a harness defect: `secp_guest_info` took the LAST matching chat line while the messages array is newest-first, so it returned a stale line and the assertion matched its JSON text) |
+| **50501932991** (family, final bytes) @ `f3b5d2b` | `selftest_name=security-persist` | default leg **PASS + EXIT:0** with SP3's restore reading a fresh device line (`t=2280`); inverted leg **FAIL + EXIT:1** with the same marker (no unit test added, 130 passed unchanged) |
+
+The fix between the runs is the helper's `tail -1` -> `head -1` (the host's own `info()`
+reads `head -1`); no product file changed. The inverted leg is the fail-capability proof:
+the exact post-relaunch membership read is what fails under the inversion, and the workflow
+requires the `(selftest: must fail)` marker before it accepts the inverted leg.
+
+Ladder (both runs; logs in `../_shared/evidence/github-actions-probes/fluxnetworks/run-<id>/`):
+fmt `EXIT:0`, clippy `EXIT:0` (0 warnings), unit `EXIT:0` (**130 passed**, 0 failed),
+native build on the released launcher 0.2.110 `EXIT:0`
+(`native-7ec3f5b-86c8b71a13a2 built and selected for its instance.`), package x2
+`BUILD_CMP=identical`, `CHECK_EXIT=0`, `FITS_EXIT=0` (`7ec3f5b made for`).
+
+Route (quoted at dispatch): `ROUTE_BACKEND=github ROUTE_KIND=full ROUTE_RUNNER_LABEL=ubuntu-24.04`
+with rationale `GH queued: GH queued backlog 32 >= 20; Cloudflare ineligible (platform
+boundary); Sengi unavailable (credits-exhausted); Groundbox unavailable (quota-exhausted,
+free_minutes_left=0); CircleCI token invalid/suspended` -> GitHub queued fallback, manual
+dispatch on `ubuntu-24.04` (`gh-slice.sh dispatch` has no `selftest_name` input, the manual
+template form is used).
+
+### In-game proof (hosted run 50501932991, default leg, verbatim)
+
+```
+== SP0: the security store holds the SEC2/PW1 state; both records parse ==
+  security store before the relaunch:
+# fluxnetworks security v1
+7001	2	-	404198aacc6430219fdf8766c0d0096c:2
+7002	1	hunter2	-
+  store: 7001 private, guest 404198aacc6430219fdf8766c0d0096c user
+  store sha256 before the relaunch: 7467d071d6bc6f29a82ba692979beb3b45a319590016a69f954d1139dcbd246d
+== SP1: relaunch the same world and the LAN guest; NO security or member command re-issued ==
+  relaunched world FluxNetworksE2E; issuing no security or member command from here
+  store sha256 after the relaunch: 7467d071d6bc6f29a82ba692979beb3b45a319590016a69f954d1139dcbd246d
+  lan open: {"ok":true,"port":35817}
+  guest rejoined as Guest (its 7001 record names 404198aacc6430219fdf8766c0d0096c)
+== SP2: the guest's info on the 7001 device still answers - its USER record was loaded ==
+  guest info on 7001 after the relaunch: Flux Storage at 23,100,18: 2222/16000000 FE (comparator 1, network 7001, limit 120000 FE/t, priority -999967, t=2206)
+SECURITY-PERSISTED: after relaunching the same world and the LAN guest with no security or member command re-issued, the guest's info on the owner's PRIVATE 7001 device answered again (parsed network 7001, 2222 FE) - its USER record was loaded from security.tsv - while the store sha256 was unchanged (7467d071...246d)
+== SP2b: the guest's join of 7002 asks the loaded password: required, invalid, accepted ==
+  block(0,120,0) = fluxnetworks:flux_plug
+  guest reply: Network 7002 requires a password. (0 -> 1)
+  guest reply: The password is invalid (0 -> 1)
+  guest reply: Network id set to 7002. (0 -> 1)
+  plug at 0,120,0 after the password join: Flux Plug at 0,120,0: 0/800000 FE (comparator 0, network 7002, limit 800000 FE/t, priority 0, t=2248)
+PASSWORD-PERSISTED: after the relaunch the guest's join of the ENCRYPTED 7002 on an unlinked plug was answered 'Network 7002 requires a password.' with none, 'The password is invalid' with a wrong one, and 'Network id set to 7002.' with hunter2, the plug parsing 7002
+== SP3: a recordless guest is still refused on 7001; USER restored ==
+  host reply: Guest is no longer a member of network 7001.
+  guest reply: Access denied: No permission (0 -> 1)
+  host reply: Guest is now a member of network 7001 with user access.
+  guest info after USER was restored: Flux Storage at 23,100,18: 2222/16000000 FE (comparator 1, network 7001, limit 120000 FE/t, priority -999967, t=2280)
+SECURITY-FRESH-REFUSED: with its 7001 record removed (the access a fresh player has) the guest's info was refused with a new exact 'Access denied: No permission' line, and after the owner restored USER the same info answered 7001 again
+```
+
+### Coverage (slice 31's rows, resolved)
+
+| Family | State | Where |
+|---|---|---|
+| password persistence across a relaunch | **tested** | SP0-SP2: store 7001 private + guest USER + 7002 encrypted/hunter2 parsed before; sha256 unchanged after the relaunch; guest's info on 7001 answered again with no command re-issued |
+| the relaunch read is the membership, not a lost level | **tested** | SP3: the same guest with its record removed is refused exact, and answers again once USER is restored |
+| the encrypted network's password survives | **tested** | SP2b: required / invalid / accepted on 7002, plug parsing 7002 |
+| the post-relaunch membership read is fail-capable under a named family | **tested** | run 50501932991 `SELFTEST=security-persist`: FAIL + `EXIT:1` with the required marker |
+| device-level owner (`TileFluxDevice.mOwnerUUID`) | **not ported** | unchanged row |
+| curios slots | `blocked(no-curio-surface)` | unchanged row |
+
+### Upstream defect check
+
+None found: the store is this port's faithful stand-in for upstream's SavedData fields, and
+it reloads them unchanged.
+
+### Deviations
+
+1. **Evidence-only, no version**: the load/save shipped in 0.2.28; only the in-game relaunch
+   observation and its named inversion were missing.
+2. **No new unit test**: the store round-trip is unit-tested since slice 31; a test-only edit
+   to the packed `runtime.rs` would change package bytes without behaviour (slices 42-45).
+3. **The relaunch shape** is the harness's: the host world is quit and relaunched, then the
+   LAN guest client is quit and relaunched and reconnects (WP2/CS2 precedent). The guest's
+   7002 join runs on a fresh unlinked plug at 0,120,0 so it cannot disturb the security rig.
+4. **A harness defect was found and fixed between the two runs** (SP3's stale-line read,
+   run 50495651816); no product file was involved.
+
+Skills: superpowers/using-superpowers, writing-plans, test-driven-development, systematic-debugging, verification-before-completion; BeautifulRust/rust-best-practices
+
+Visual: screenshots read-open 15 frame(s), sha256 2d6d85dda57e6a77a0cea28909c41409577b4d6fa68eeca4cdea31f153629d8b (breakkeep-restored), ea2968f87118de9b665136af31ccbc6e17ec7c7650642dd859b39532ec900ded (breakkeep-empty), 48842657b0bef1e854d463e89a889539e8b07e9f5ccbdeacf81e64057f3dc0ff (arm-east-true), 29e269759722a81682ec9c53a9e72f8f973b673151b4efb653471bb78b3255fd (arm-east-false), 22e98fe28ec1412e1f07b7f2be208edf8426e4cc2d7adfdcd2de27ea2652f443 (arm-east-disarmed), 4e0f4b6dd67c3a884fd666674593274973eea6df1b79dd3685ad9d4dade07fe3 (arm-west-true), 5d9d03d784a7dfc53c3077cfa6c66a1bafb1bcc6b7bb8d2c6fd09bcc60d68017 (arm-west-false), 8a3d3cd3155f27b5a16d51691ebf734f9b70829088ebc4e8c9144894fd6583aa (arm-up-false), f678cd1154bba915a10b95b1a733a218e251d4eaa49b9645654e519b2084ac8f (arm-up-true), 6c988f4172ba09e5eb1759fece2c1ac135d93fa11752598d367a926a091d3cbe (arm-down-false), f1029477a6f33737ce30121258e8947766803a5b38f3a81888111ae23e16339a (arm-down-true), fcb0ff53438a9466de0bd18db82b4c3d1c80b33c2931e7ccaea078b63151425e (arm-north-false), 3ff17c7b836e40723edf9c807ab8fbf62bb09640db1e185bed9152a5c73b41b8 (arm-north-true), c75a0249ef6575ce7bd65d809a5a77e71d34816a42ad463ef2326b9d7a24f052 (arm-south-false), 7d2d140c62b384db1829eee934e537072d0400b24af19874dd0c94150837c8ce (arm-south-true), verdict recorded (breakkeep-restored shows the placed herculean storage at the crosshair with the chat overlay parsing its held stack - stored_energy 5000000L, block_entity_data network 6060, energy 5000000 - and the device line 5000000/16000000 FE, priority -999979, matching BK5's parsed assertion, while breakkeep-empty is the same camera after the cell was removed with no readout for it: a clear differential; in every arm frame the connector renders at the crosshair, but the 1/16 arm plate is not visually separable from the neighbour's face at that camera, so no directional claim is made beyond render presence and the parsed booleans remain the directional evidence), PNGs deleted
+
+CI: backend=github (ROUTE_DECISION backend=github kind=full runner_label=ubuntu-24.04); single backend: no other backend tried (the route itself named the GitHub queued fallback: GH queued backlog 32 >= 20; Cloudflare platform-ineligible for slice kinds; Sengi credits-exhausted; Groundbox quota-exhausted; CircleCI token invalid/suspended)
+
+## Next slice
+
+**The device owner on a joined device** (slice 31's coverage row `device-level owner
+(TileFluxDevice.mOwnerUUID) | not ported | the port has no placement hook and sets no device
+owner; access is network-level (deviation 1)`; upstream `TileFluxDevice.java:397-405`: an
+unlinked device is unprotected, otherwise `canPlayerAccess` answers the **device owner** or the
+network access). The placement hook now exists at this pin (`on_block_placed_by`, used by
+`bk_place_kept` and `wl_place`), so the row is no longer pin-blocked. Fits `machines` (the
+existing block-entity compound, the security store and the access guard, no new renderer).
+In game: the LAN guest places a plug, joins it to the owner's PRIVATE 7001 where the guest is
+BLOCKED, and its `info` still answers (device owner), while the owner's `info` on the same
+device answers too and a third, recordless player is refused; a `SELFTEST=device-owner`
+inversion flips the guest's post-join read.
+
+## Slice 47 - the device owner on a joined device, observed in game (0.2.31)
+
+**Pin:** Horizon `7ec3f5b46c2cd06bff377e8080bffef3e7edff19` + horizon-mixins
+`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`, launcher 0.2.110, `package_format` 6,
+`content_api` "0.2". **Version 0.2.31** (gate: registry `main` head **0.2.30** and no open
+`submit/fluxnetworks-*` PR, so **0.2.31 unused**). Class `content`, tier `machines`, licence
+MIT rank 0. No publishing in this slice.
+
+The scoped goal, verbatim from the previous tail `## Next slice`:
+
+> **The device owner on a joined device** (slice 31's coverage row `device-level owner
+> (TileFluxDevice.mOwnerUUID) | not ported | the port has no placement hook and sets no device
+> owner; access is network-level (deviation 1)`; upstream `TileFluxDevice.java:397-405`: an
+> unlinked device is unprotected, otherwise `canPlayerAccess` answers the **device owner** or the
+> network access). The placement hook now exists at this pin (`on_block_placed_by`, used by
+> `bk_place_kept` and `wl_place`), so the row is no longer pin-blocked. Fits `machines` (the
+> existing block-entity compound, the security store and the access guard, no new renderer).
+> In game: the LAN guest places a plug, joins it to the owner's PRIVATE 7001 where the guest is
+> BLOCKED, and its `info` still answers (device owner), while the owner's `info` on the same
+> device answers too and a third, recordless player is refused; a `SELFTEST=device-owner`
+> inversion flips the guest's post-join read.
+
+### Gate first (cites, before any edit)
+
+- `licence-gate.py fluxnetworks` -> `fluxnetworks: MIT  status=ported -> dispatchable`
+  (exit 0); `dispatch-gate.py fluxnetworks` -> `fluxnetworks: licence -> MIT: ok` and
+  `fluxnetworks: registry -> OURS on main (status=ported): publish an Update, never an Add`
+  (exit 0).
+- `check-skills.py --brief var/migration/brief-slice-fluxnetworks-topup.md` ->
+  `SKILLS GATE: PASS` (exit 0).
+- Manifest re-measured before any edit: `version = "0.2.30"`, `horizon = 7ec3f5b...`,
+  `mixins = e59da90...`, `game = "26.3"`. Delivered package **224,150 B**,
+  sha256 `378e92e9...c42`.
+- Registry state from `gh` before acting: `mods/fluxnetworks.toml` on `main` heads
+  **0.2.30** and `gh pr list --state open --search fluxnetworks` -> `[]`. **0.2.31 unused.**
+  No PR is opened or touched by this job.
+- Jar census re-derived from `FluxNetworks-1.21.1-8.0.0.jar` (read only, no decompile,
+  sha256 `29e511b2...d3a6`): the six device loot tables copy `device_config` +
+  `stored_energy` from the block entity, and the jar carries
+  `common/block/FluxDeviceBlock.class` and `common/device/TileFluxDevice.class`.
+
+### Upstream model (analysis; clean-room rewrite)
+
+`SonarSonic/Flux-Networks` `1.21` @ `ea8b6e0` (analysis clone, deleted once the findings were
+recorded; MIT):
+
+| File | What it fixes |
+|---|---|
+| `common/device/TileFluxDevice.java:397-405` | `canPlayerAccess`: an unlinked device is unprotected; otherwise `mOwnerUUID.equals(player)` OR the network's `canPlayerAccess` |
+| `common/block/FluxDeviceBlock.java:53-62` | `setPlacedBy`: after the stack's components are applied, `if (placer instanceof Player) device.setOwnerUUID(placer.getUUID())` |
+| `common/device/TileFluxDevice.java:286-298,374-376` | `mOwnerUUID` persists under `FluxConstants.PLAYER_UUID` (`"player_uuid"`) in the saved compound |
+| `register/Messages.java:396-427` | a device join checks the device access first, then the target network's, and re-sets the device owner to the joining player when the target network is valid |
+
+### What changed
+
+| File | Change |
+|---|---|
+| `src/runtime.rs` | `DEVICE_OWNER_KEY`, `format_device_owner`, `parse_device_owner`, `device_access_allowed` (upstream's owner-or-network rule) - 2 tests |
+| `src/lib.rs` | `owner_of`/`device_owner_patch`/`device_owner`; `may_use_device` now runs the runtime rule over the device owner and the network access; `DeviceItemPart` (`ItemPart::on_block_placed_by`) attached to the five device items and the controller item, writing the placer's uuid on placement - 1 glue test |
+| `tools/e2e.sh` | **OW1-OW3** after SP3: the LAN guest places a plug, its saved `player_uuid` is parsed, it joins 7001 as USER, the owner blocks it, and the blocked guest's info on its own device answers while the same guest is refused on a 7001 device it does not own; a third, recordless player is refused; a `SELFTEST=device-owner` inversion flips the guest's post-join read; the PASS line gains the clause |
+| `README.md`, `horizon-mod.toml`, `Cargo.toml` | the device owner described; 0.2.30 -> **0.2.31** |
+
+### TDD red then green (hosted)
+
+| Run | Head | Result |
+|---|---|---|
+| **RED** 50541882656 | `18ac334` | ladder red exactly on the new tests: `unit.log` `EXIT:101`, 18 `E0425 cannot find function` errors naming `device_access_allowed`, `format_device_owner`, `parse_device_owner`, `device_owner_patch` and `owner_of`; `fmt EXIT:0`; the e2e job skipped by the `needs: ladder` gate |
+| 50543072992 | `1a16569` | ladder red at `fmt --check` (three expressions rustfmt reflows: `fn_call_width` 60 and the let-chain); no product defect |
+| 50543781063 | `9247b8f` | ladder red at `unit` with two `JavaString` type errors (`Tag::String` holds a UTF-16 `JavaString`: no `Deref`, only `From<&str>`); fixed with `to_string_lossy()` and `.as_str().into()` |
+| **GREEN** 50544315079 | `559e061` | ladder `EXIT:0`: fmt `EXIT:0`, clippy `EXIT:0` (0 warnings), unit **133 passed**, 0 failed; package x2 `BUILD_CMP=identical`; `CHECK_EXIT=0`, `FITS_EXIT=0` (`7ec3f5b made for`); default e2e **PASS + EXIT:0**; inverted `SELFTEST=device-owner` **FAIL + EXIT:1** with `(selftest: must fail)`; `SHOT_GATE=PASS frames=16` |
+
+Route (quoted at dispatch): `ROUTE_BACKEND=github ROUTE_KIND=full ROUTE_RUNNER_LABEL=ubuntu-24.04`
+with rationale `github primary (pipeline order: 1 GitHub Actions, 2 Cloudflare Builds, 3 Sengi,
+4 Groundbox, 5 CircleCI; GH active 15/20, GH core 88%)`.
+
+### In-game proof (run 50544315079, default leg, verbatim)
+
+```
+== OW1: the LAN guest places a plug; its uuid is saved as the device owner ==
+  saved owner: 26, 100, 26 has the following block data: "404198aacc6430219fdf8766c0d0096c"
+  guest reply: Network id set to 7001. (0 -> 1)
+  plug after the guest's join: Flux Plug at 26,100,26: 0/800000 FE (comparator 0, network 7001, limit 800000 FE/t, priority 0, t=2152)
+DEVICE-OWNER-SAVED: the LAN guest's player placement saved its uuid as the plug's player_uuid (parsed from the block entity) and the guest joined it to 7001
+== OW2: the owner blocks the guest; the guest's info on its own device still answers ==
+  guest BLOCKED on 7001 (store parsed)
+  blocked guest info on its own device: Flux Plug at 26,100,26: 0/800000 FE (comparator 0, network 7001, limit 800000 FE/t, priority 0, t=2163)
+  same blocked guest on a device it does not own: Access denied: No permission
+  owner info on the same device: Flux Plug at 26,100,26: 0/800000 FE (comparator 0, network 7001, limit 800000 FE/t, priority 0, t=2178)
+  guest USER restored (store parsed)
+DEVICE-OWNER-INFO: on the guest's own plug (on the owner's PRIVATE 7001) the BLOCKED guest's info still answered (parsed 7001) while the same guest was refused on a 7001 device it does not own, and the owner's info answered too
+== OW3: a third, recordless player is refused ==
+  guest reply: Access denied: No permission
+DEVICE-OWNER-THIRD-REFUSED: a third player with no record was refused on the guest-owned 7001 device
+```
+
+The named inverted leg, verbatim tail:
+
+```
+  SELFTEST(device-owner): expecting the guest's post-join read to be refused (this must fail)
+FAIL: SELFTEST inverted-device-owner: the guest's info answered on a device it owns after it was blocked, as it should (selftest: must fail)
+EXIT:1
+```
+
+### Coverage (slice 31's row)
+
+| Family | State | Where |
+|---|---|---|
+| a player's placement records the device owner | **tested** | OW1: the block entity parsed `player_uuid` = the guest's uuid |
+| the device owner uses a joined device the network blocks | **tested** | OW2: the BLOCKED guest's info answered (network 7001, t=2163) while the same guest was refused on a 7001 device it does not own |
+| the network owner still answers on that device | **tested** | OW2: the host's info answered (t=2178) |
+| a third, recordless player is refused | **tested** | OW3: `Access denied: No permission` on a fresh client |
+| the owner read is fail-capable under a named family | **tested** | run 50544315079 `SELFTEST=device-owner`: FAIL + `EXIT:1` with the required marker |
+| the join re-sets the device owner to the joining player (`Messages.java:421`) | **not ported** | the next slice; the placement owner is the model this slice closes |
+| curios slots | `blocked(no-curio-surface)` | unchanged row |
+
+### Deviations
+
+1. **The owner saves as a 32-hex string, not a UUID int array.** Upstream's `tag.putUUID`
+   writes four ints; this port's stores already use the 32-hex text form, so the block
+   entity's `player_uuid` is that string and a malformed value is no owner.
+2. **The owner is not carried through a break.** `carry_patch` keeps network/priority/
+   surge/limit/energy; a player placement re-sets the owner from the placer anyway, so only
+   a dispenser placement loses it (upstream's payload NBT would keep it).
+3. **The blocked guest's join ran while it still held USER**: upstream refuses the join
+   itself for a blocked player (`Messages.java:396-427` checks the device, then the network),
+   so the block is set after the join and the info read is the asserted part.
+4. **Visual**: the device-owner frame's attributable content is its chat overlay (the parsed
+   lines); the plug itself stands behind the guest player at that camera.
+
+Skills: superpowers/using-superpowers, writing-plans, test-driven-development, systematic-debugging, verification-before-completion; BeautifulRust/rust-best-practices
+
+Visual: screenshots read-open 2 frame(s), sha256 cb4d91ee5baffe041c271b1069d9e567aad7a8545d8f9b27b51ee9cf678b9d10 (device-owner), a3893edcb698732f8e76d8b2acf7805a940bb0b2a89bfb88a1d9ae41c4878c34 (breakkeep-restored), verdict recorded (device-owner shows the chat overlay with the guest's saved player_uuid reply, the pre-block info at t=2152, the blocked membership line and the post-block info at t=2178 - the two device reads bracket the block exactly as OW2 parses; the plug itself is hidden behind the guest player at that camera, so no render claim is made for it; breakkeep-restored shows the placed herculean storage at the crosshair with its parsed held-stack components and the device line 5000000/16000000 FE, network 6060), PNGs deleted
+
+CI: backend=github (ROUTE_DECISION backend=github kind=full runner_label=ubuntu-24.04); single backend: no other backend tried
+
+### Changelog for 0.2.31
+
+> The device owner lands: a player placing a flux device records itself as the device's
+> owner (upstream TileFluxDevice.mOwnerUUID under player_uuid), and a joined device answers
+> its owner even where its network blocks them - unlinked devices stay unprotected and the
+> network access still decides for everyone else. Proven in game on the owner's PRIVATE
+> network 7001: the LAN guest placed a plug, its saved player_uuid parsed as its uuid, and
+> after the owner BLOCKED it on 7001 the guest's info on its own device still answered while
+> the same guest was refused on a 7001 device it does not own; a third, recordless player
+> was refused. The SELFTEST=device-owner inversion fails EXIT:1 as required. Package 226622 B,
+> sha256 63d1045a4856c7a574eb39fbdd5a736b88ac2cb815f7b5b52890873f2479ffa6, check and fits
+> (7ec3f5b) exit 0, verify-sdk-package green, 133 tests.
+
+### Package
+
+- Delivered `fluxnetworks.hmod` **226,622 B**, sha256
+  `63d1045a4856c7a574eb39fbdd5a736b88ac2cb815f7b5b52890873f2479ffa6`, version inside
+  **0.2.31**, no packed `Cargo.lock`.
+- Hosted run 50544315079 rebuilt it twice byte-identical (`BUILD_CMP=identical`, both
+  `63d1045a...ffa6`), `check` EXIT:0 and `fits` (`7ec3f5b made for`) EXIT:0; `gh-slice.sh
+  mirror` deployed those exact bytes.
+
+## Next slice
+
+**The join re-sets the device owner** (this slice's coverage row `the join re-sets the device
+owner to the joining player (Messages.java:421) | not ported`): upstream's device-join packet
+sets `e.setOwnerUUID(p.getUUID())` whenever the target network is valid, so the player who
+joins a device to a network becomes its owner in the same action, not only its placer
+(`register/Messages.java:396-427`; the port's `Subcommand::Network` path is
+`src/lib.rs`). Fits `machines` (the same block-entity compound and access guard, no new
+surface). In game: the LAN guest places a plug (owner guest), the host joins it to 7001 (the
+join's `setOwnerUUID(host)`), then the owner blocks the guest on 7001 and `ctl chat
+"/fluxnetworks info <pos>"` from the guest parses `Access denied: No permission` while the
+host's info still answers - the reverse of this slice - and a `SELFTEST=device-owner-join`
+family inversion flips the guest's post-join refusal.
+
+## Slice 48 - the join re-sets the device owner, observed in game (0.2.32)
+
+**Pin:** Horizon `7ec3f5b46c2cd06bff377e8080bffef3e7edff19` + horizon-mixins
+`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`, launcher 0.2.110, `package_format` 6,
+`content_api` "0.2". **Version 0.2.32** (gate: registry `main` head **0.2.31** and no open
+`submit/fluxnetworks-*` PR, so **0.2.32 unused**). Class `content`, tier `machines`, licence
+MIT rank 0. No publishing in this slice.
+
+The scoped goal, verbatim from the previous tail `## Next slice`:
+
+> **The join re-sets the device owner** (this slice's coverage row `the join re-sets the device
+> owner to the joining player (Messages.java:421) | not ported`): upstream's device-join packet
+> sets `e.setOwnerUUID(p.getUUID())` whenever the target network is valid, so the player who
+> joins a device to a network becomes its owner in the same action, not only its placer
+> (`register/Messages.java:396-427`; the port's `Subcommand::Network` path is `src/lib.rs`).
+> Fits `machines` (the same block-entity compound and access guard, no new surface). In game:
+> the LAN guest places a plug (owner guest), the host joins it to 7001 (the join's
+> `setOwnerUUID(host)`), then the owner blocks the guest on 7001 and `ctl chat
+> "/fluxnetworks info <pos>"` from the guest parses `Access denied: No permission` while the
+> host's info still answers - the reverse of this slice - and a `SELFTEST=device-owner-join`
+> family inversion flips the guest's post-join refusal.
+
+### Gate first (cites, before any edit)
+
+- `licence-gate.py fluxnetworks` -> `fluxnetworks: MIT  status=ported -> dispatchable`
+  (exit 0); `dispatch-gate.py fluxnetworks` -> `fluxnetworks: licence -> MIT: ok` and
+  `fluxnetworks: registry -> OURS on main (status=ported): publish an Update, never an Add`
+  (exit 0).
+- `check-skills.py --brief var/migration/brief-slice-fluxnetworks-topup.md` ->
+  `SKILLS GATE: PASS` (exit 0).
+- Manifest re-measured before any edit: `version = "0.2.31"`, `horizon = 7ec3f5b...`,
+  `mixins = e59da90...`, `game = "26.3"`. Delivered package **226,622 B**,
+  sha256 `63d1045a...ffa6`.
+- Registry state from `gh` before acting: `mods/fluxnetworks.toml` on `main` heads
+  **0.2.31** and `gh pr list --state open --search fluxnetworks` -> `[]`. **0.2.32 unused.**
+  No PR is opened or touched by this job.
+- Upstream re-read at `SonarSonic/Flux-Networks` branch `1.21` (`Messages.java`):
+  `onTileNetwork` returns early when `e.getNetworkID() == networkID`, runs the device access
+  check, then the target network's `canPlayerAccess(p, password)`, and on success calls
+  `e.setOwnerUUID(p.getUUID())` only when `network.isValid()` before `e.connect(network)`.
+  A disconnect (invalid target) and a re-join of the same network keep the owner.
+
+### Upstream model (analysis; clean-room rewrite)
+
+| File | What it fixes |
+|---|---|
+| `register/Messages.java:396-427` | `onTileNetwork`: same-network early return; device access; network access (password); on success `if (network.isValid()) e.setOwnerUUID(p.getUUID()); e.connect(network)` |
+
+### What changed
+
+| File | Change |
+|---|---|
+| `src/runtime.rs` | `device_owner_after_join(target_valid, already_joined, joining, current)` - upstream's re-set rule and its three non-cases - 1 test (`a_join_re_sets_the_device_owner_to_the_joining_player`) |
+| `src/lib.rs` | `re_set_device_owner_on_join` reads the saved owner and merges the new one before `network_id` is written; the `Subcommand::Network` arm reads `already_joined` first |
+| `tools/e2e.sh` | **DJ1/DJ2** after OW2: the host joins the guest-placed plug to 7001 and the saved `player_uuid` parses as the 7001 record owner, then the owner blocks the guest and the guest's info is refused while the host's answers; a `SELFTEST=device-owner-join` inversion; the PASS line gains the clause; one new frame `device-owner-join.png` |
+| `README.md`, `horizon-mod.toml`, `Cargo.toml` | the join-owner rule described; 0.2.31 -> **0.2.32** |
+
+### TDD red then green (hosted)
+
+| Run | Head | Result |
+|---|---|---|
+| **RED** 50549361506 | `db6f53b` | ladder red exactly on the new test: `unit.log` `EXIT:101`, 5 `E0425 cannot find function device_owner_after_join` errors (the test's five calls); `fmt EXIT:0`; the e2e job skipped by the `needs: ladder` gate |
+| 50550487035 | `2b8fa44` | ladder red at `fmt --check` (an import-list reflow and one let-chain line width): no product defect |
+| **GREEN** 50551272132 | `464da69` | ladder `EXIT:0`: fmt `EXIT:0`, clippy `EXIT:0` (0 warnings), unit **134 passed**, 0 failed; package x2 `BUILD_CMP=identical`; `CHECK_EXIT=0`, `FITS_EXIT=0` (`7ec3f5b made for`); default e2e **PASS + EXIT:0**; inverted generic `SELFTEST=1` **FAIL + EXIT:1**; `SHOT_GATE=PASS frames=17` |
+| **FAMILY** 50560088719 | `464da69` | default e2e **PASS + EXIT:0**; inverted `SELFTEST=device-owner-join` **FAIL + EXIT:1** at `FAIL: SELFTEST inverted-device-owner-join: the guest's info was refused on a device whose join re-owned it to the host, as it should (selftest: must fail)`; `SHOT_GATE=PASS frames=17` |
+
+Route (quoted at dispatch): `ROUTE_DECISION backend=github kind=full
+runner_label=ubuntu-24.04`, `GH_HEALTH=ready core=90%`; the family run was a
+`workflow_dispatch` with `-f selftest_name=device-owner-join`.
+
+### In-game proof (run 50551272132, default leg, verbatim)
+
+```
+== DJ1: the host's join of the guest-placed plug re-sets its saved owner to the host ==
+  saved owner before the host's join: 26, 100, 8 has the following block data: "404198aacc6430219fdf8766c0d0096c"
+  network 7001 owner (parsed networks store): 11246a8d5fa737c78c85bfa74820adce
+  saved owner after the host's join: 26, 100, 8 has the following block data: "11246a8d5fa737c78c85bfa74820adce"
+  plug after the host's join: Flux Plug at 26,100,8: 0/800000 FE (comparator 0, network 7001, limit 800000 FE/t, priority 0, t=2359)
+DEVICE-OWNER-JOIN-SAVED: the host's join of the guest-placed plug re-saved player_uuid as the joining host's uuid (parsed from the block entity), so the join, not only the placement, sets the device owner
+== DJ2: the owner blocks the guest; the guest's info is now refused ==
+  guest BLOCKED on 7001 (store parsed)
+  blocked guest info on the host-owned device: NO-INFO ["Access denied: No permission", "Replaced 1 slot(s) on Guest with [Flux Plug]", "Teleported Guest to 24.500000, 100.000000, 8.500000", "Access denied: No permission", ...]
+  host info on the same device: Flux Plug at 26,100,8: 0/800000 FE (comparator 0, network 7001, limit 800000 FE/t, priority 0, t=2524)
+  guest USER restored (store parsed)
+DEVICE-OWNER-JOIN-REFUSED: after the host's join took the device owner, the blocked guest's info was refused with 'Access denied: No permission' while the host's info on the same device answered
+```
+
+The NO-INFO array is truncated after its fourth entry; the newest-first head is the fresh
+refusal (see deviation 2).
+
+The named inverted leg, verbatim tail (run 50560088719):
+
+```
+  SELFTEST(device-owner-join): expecting the guest's post-join read to answer (this must fail)
+FAIL: SELFTEST inverted-device-owner-join: the guest's info was refused on a device whose join re-owned it to the host, as it should (selftest: must fail)
+EXIT:1
+```
+
+### Coverage
+
+| Family | State | Where |
+|---|---|---|
+| the join re-sets the device owner to the joining player | **tested** | DJ1: `player_uuid` parsed the guest before the host's join and the 7001 record owner after it |
+| the joined device then refuses its former owner | **tested** | DJ2: the blocked guest's info refused while the host's info answered |
+| the host still answers on the device | **tested** | DJ2: `Flux Plug at 26,100,8 ... t=2524` |
+| a disconnect or same-network re-join keeps the owner | **tested (unit)** | `device_owner_after_join` test: invalid target and already-joined keep `current`, the console records nothing; no in-game leg (the command's success path writes `network_id` only) |
+| the re-set is fail-capable under a named family | **tested** | run 50560088719 `SELFTEST=device-owner-join`: FAIL + `EXIT:1` with the required marker |
+| curios slots | `blocked(no-curio-surface)` | unchanged row |
+
+### Deviations
+
+1. **The controller's join re-sets its owner too.** Upstream's `onTileNetwork` only sees
+   `TileFluxDevice`; this port's `/fluxnetworks network` also joins the controller, which
+   carries the same saved compound and access guard (slice 47 attached the owner part to the
+   controller item), so the rule applies uniformly.
+2. **DJ2's guest read came back as `NO-INFO`.** The fresh refusal is textually identical to
+   an earlier `Access denied: No permission` in the guest's chat, so `secp_guest_info` (which
+   compares the newest matching line to the previous one) cannot tell them apart; the
+   newest-first head of the array is the fresh refusal. The assertion is still fail-capable
+   in the meaningful direction: a granted read prints the device line ` at 26,100,8:`, which
+   would fail it. Recorded as a harness limitation, not a product doubt.
+3. **Visual:** the plug stands behind the guest player at that camera; the frame's
+   attributable content is its chat overlay (the parsed lines above).
+
+Skills: superpowers/using-superpowers, writing-plans, test-driven-development, systematic-debugging, verification-before-completion; BeautifulRust/rust-best-practices
+
+Visual: screenshots read-open 17 frame(s), sha256 58a4fbb9ffac998d (arm-down-false), 59e1a6342cc4e1a5 (arm-down-true), 0ea2de5676626ce7 (arm-east-disarmed), d460eb7fe6049981 (arm-east-false), 53c4f84a75667123 (arm-east-true), f9489a0513316f53 (arm-north-false), f14af2d4bc7b5889 (arm-north-true), 1c2b947d0e8d48c0 (arm-south-false), 47681e8441ee81b9 (arm-south-true), 75465c6da3ff8218 (arm-up-false), cbc874560cfab4ab (arm-up-true), e34445756345d109 (arm-west-false), b9db4935159897ce (arm-west-true), c4d1f5d942603e57 (breakkeep-empty), 6b5cffa7c87c476c (breakkeep-restored), ff6fb7abe3de9681 (device-owner-join), 35a41776896fcd13 (device-owner), verdict recorded (device-owner-join shows the chat overlay with the re-saved player_uuid 11246a8d5fa737c78c85bfa74820adce - the parsed 7001 owner - the pre-block device read t=2359, the blocked membership line and the host's post-block read t=2524, exactly DJ1/DJ2's parsed sequence; device-owner shows the same shape for OW2's 404198aa... guest owner with reads t=2243/t=2270; breakkeep-restored shows the placed herculean storage's held-stack components - stored_energy 5000000L, network_id 6060 - and the device line 5000000/16000000 FE, priority -999979, while breakkeep-empty is the same camera after removal with no readout: a clear differential; in the twelve arm frames the connector renders at the crosshair and the up/down arms show a visible extension above/below the connector in their true frames absent in false, while the four side arms are not visually separable at that camera, so the parsed boolean reads remain the directional evidence), PNGs deleted
+
+CI: backend=github (ROUTE_DECISION backend=github kind=full runner_label=ubuntu-24.04); single backend: no other backend tried
+
+### Changelog for 0.2.32
+
+> The join re-sets the device owner: joining a device to a network re-saves it as the joining
+> player's (upstream Messages.onTileNetwork's setOwnerUUID), so the actor of the join, not only
+> the placer, owns the device - while a disconnect, a re-join of the same network and the
+> console keep the current owner. Proven in game: the LAN guest placed a plug, the host joined
+> it to 7001 and the saved player_uuid parsed the host; after the owner blocked the guest, the
+> guest's info was refused while the host's answered. The SELFTEST=device-owner-join inversion
+> fails EXIT:1 as required. Package 227538 B, sha256
+> 19b45d85975d9539be767ae01076d35cf3650c00d0bff1b84da6a0d15e13e428, check and fits (7ec3f5b)
+> exit 0, verify-sdk-package green, 134 tests.
+
+### Package
+
+- Delivered `fluxnetworks.hmod` **227,538 B**, sha256
+  `19b45d85975d9539be767ae01076d35cf3650c00d0bff1b84da6a0d15e13e428`, version inside
+  **0.2.32**, no packed `Cargo.lock`.
+- Hosted run 50551272132 rebuilt it twice byte-identical (`BUILD_CMP=identical`, both
+  `19b45d85...428`), `check` EXIT:0 and `fits` (`7ec3f5b made for`) EXIT:0; `gh-slice.sh
+  mirror` deployed those exact bytes (the family run 50560088719 produced the same sha).
+
+## Next slice
+
+**The device owner is carried through a break** (slice 48's coverage/deviation 2 of slice 47:
+`the owner is not carried through a break`): upstream saves `mOwnerUUID` in the block entity's
+NBT, so the broken device's drop carries `player_uuid` and a placement restores it - this port's
+`carry_patch` keeps network/priority/surge/limit/energy only, and a player placement re-sets the
+owner from the placer, so only a dispenser placement loses it today. Fits `machines` (the same
+carry patch and block-entity compound). In game: the LAN guest places a plug, the host joins it
+to 7001 (owner host), a survival break parses the drop's `player_uuid` as the host's from its
+`minecraft:block_entity_data` component, the successor placed at 22,100,8 reads
+`player_uuid` = the host's via `/data get block`, and a `SELFTEST=device-owner-carry` family
+inversion flips that parsed `player_uuid`.
+
+## Slice 49 - the device owner rides a survival break (0.2.33)
+
+**Pin:** Horizon `7ec3f5b46c2cd06bff377e8080bffef3e7edff19` + horizon-mixins
+`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`, launcher 0.2.110, `package_format` 6,
+`content_api` "0.2". **Version 0.2.33** (gate: registry `main` head **0.2.32** and no open
+`submit/fluxnetworks-*` PR, so **0.2.33 unused**). Class `content`, tier `machines`, licence
+MIT rank 0. No publishing in this slice.
+
+The scoped goal, verbatim from the previous tail `## Next slice`:
+
+> **The device owner is carried through a break** (slice 48's deviation 2 of slice 47: `the owner
+> is not carried through a break`): upstream saves `mOwnerUUID` in the block entity's NBT, so the
+> broken device's drop carries `player_uuid` and a placement restores it - this port's
+> `carry_patch` keeps network/priority/surge/limit/energy only, and a player placement re-sets the
+> owner from the placer, so only a dispenser placement loses it today. Fits `machines` (the same
+> carry patch and block-entity compound). In game: the LAN guest places a plug, the host joins it
+> to 7001 (owner host), a survival break parses the drop's `player_uuid` as the host's from its
+> `minecraft:block_entity_data` component, the successor placed at 22,100,8 reads
+> `player_uuid` = the host's via `/data get block`, and a `SELFTEST=device-owner-carry` family
+> inversion flips that parsed `player_uuid`.
+
+### Gate first (cites, before any edit)
+
+- `licence-gate.py fluxnetworks` -> `fluxnetworks: MIT  status=ported -> dispatchable`
+  (exit 0); `dispatch-gate.py fluxnetworks` -> `fluxnetworks: licence -> MIT: ok` and
+  `fluxnetworks: registry -> OURS on main (status=ported): publish an Update, never an Add`
+  (exit 0).
+- `check-skills.py --brief var/migration/brief-slice-fluxnetworks-topup.md` ->
+  `SKILLS GATE: PASS` (exit 0).
+- Manifest re-measured before any edit: `version = "0.2.32"`, `horizon = 7ec3f5b...`,
+  `mixins = e59da90...`, `game = "26.3"`. Delivered package **227,538 B**,
+  sha256 `19b45d85...e428`.
+- Registry state from `gh` before acting: `mods/fluxnetworks.toml` on `main` heads
+  **0.2.32** (published 2026-12-20) and `gh pr list --state open --search fluxnetworks` -> `[]`.
+  **0.2.33 unused.** No PR is opened or touched by this job.
+- Jar census re-read (no decompile): the six device loot tables copy
+  `fluxnetworks:device_config` + `fluxnetworks:stored_energy` from the block entity only
+  (`data/fluxnetworks/loot_table/blocks/*.json`), and the jar carries
+  `common/block/FluxDeviceBlock.class` + `common/device/TileFluxDevice.class`.
+
+### Upstream model (analysis; clean-room rewrite)
+
+`SonarSonic/Flux-Networks` `1.21` @ `ea8b6e0` (analysis clone, MIT):
+
+| File | What it fixes |
+|---|---|
+| `common/device/TileFluxDevice.java:286-298,374-376` | `mOwnerUUID` persists under `FluxConstants.PLAYER_UUID` (`"player_uuid"`) in the saved compound (NBT_SAVE_ALL/UPDATE) |
+| `common/block/FluxDeviceBlock.java:53-62` | `setPlacedBy`: `applyComponentsFromItemStack(stack)`, then `if (placer instanceof Player) device.setOwnerUUID(placer.getUUID())` |
+| `data/loot/FluxBlockLoot.java:64-85` | the device loot copies **only** `FLUX_CONFIG` + `STORED_ENERGY` - the owner is not among the item components, so upstream's own drop does not restore it |
+| `common/item/FluxDeviceItem.java` | reads only `FLUX_CONFIG`/`STORED_ENERGY` for its tooltip; it never carries the owner |
+
+The pinned engine has **no non-player block placement**: `dispenser.rs`
+`dispense_default_method` handles equipment, spawn eggs and sulfur, then
+`default_execute` (drop); the only block placements are `dispense_shulker_box` and
+`dispense_chest` (`horizon-client/src/game/blocks/dispenser.rs:726,1895`). Upstream
+registers no `DispenseItemBehavior` for its items either (0 hits in `src/main/java`).
+A dispenser therefore drops a device item, never places it, and a player placement
+always re-sets the owner from the placer.
+
+### What changed
+
+| File | Change |
+|---|---|
+| `src/runtime.rs` | `DeviceCarry.owner: Option<u128>`; `carried_device(device, default_limit, owner)` - an otherwise untouched device with an owner is carried, an unowned one stays plain - 1 test (`a_broken_device_carries_its_owner`) |
+| `src/lib.rs` | `carry_patch` writes `player_uuid` into the `minecraft:block_entity_data` payload; `block_drops` reads the saved owner (`owner_of(&saved)`) into the device carry - 1 glue test (`the_carry_patch_carries_the_device_owner`) |
+| `tools/parse_carry.py` | mode `owner <uuid hex>`: the payload-carrying stack's `block_entity_data` `player_uuid`, exact |
+| `tools/e2e.sh` | **OW4** after CS3: a plug is joined to 7001 (owner host), a survival break's drop parses `owner=<host>` from `minecraft:block_entity_data`; a `SELFTEST=device-owner-carry` inversion flips the parsed owner; one new frame `device-owner-carry.png`; the PASS line gains the clause |
+| `README.md`, `horizon-mod.toml`, `Cargo.toml` | the owner described as carried by the drop; 0.2.32 -> **0.2.33** |
+
+### TDD red then green (hosted)
+
+| Run | Head | Result |
+|---|---|---|
+| **RED** 50617222423 | `c87255f` | ladder red exactly on the new test: `unit.log` `EXIT:101`, 7 errors - `E0609 no field owner on type DeviceCarry` (3x) and `E0061 this function takes 2 arguments but 3 were supplied` (2x), naming `carried_device`; `fmt EXIT:0`; the e2e job skipped by the `needs: ladder` gate |
+| 50617901273 | `b238920` | ladder red at `fmt --check` (4 reflow diffs): no product defect |
+| **GREEN** 50622519444 | `062b19f` | ladder `EXIT:0`: fmt `EXIT:0`, clippy `EXIT:0` (0 warnings), unit **136 passed**, 0 failed; package x2 `BUILD_CMP=identical`; `CHECK_EXIT=0`, `FITS_EXIT=0` (`7ec3f5b made for`); default e2e **PASS + EXIT:0**; inverted generic `SELFTEST=1` **FAIL + EXIT:1**; `SHOT_GATE=PASS frames=18` |
+| **FAMILY** 50626098191 | `062b19f` | default e2e **PASS + EXIT:0**; inverted `SELFTEST=device-owner-carry` **FAIL + EXIT:1** at `FAIL: SELFTEST inverted-device-owner-carry: the drop parsed the host's player_uuid, as it should (selftest: must fail)`; `SHOT_GATE=PASS frames=18` |
+
+Route (quoted at the first dispatch): `ROUTE_DECISION backend=github kind=full
+runner_label=ubuntu-24.04`, rationale `GH queued: active 21 >= limit 20; Cloudflare ineligible
+(platform boundary: cannot run cargo ladder/Minecraft e2e); Sengi unavailable (sengi health:
+credits-exhausted ...); Groundbox unavailable (groundbox health: quota-exhausted ...); CircleCI
+token invalid/suspended`; every later dispatch was `ROUTE_DECISION backend=github kind=full
+runner_label=ubuntu-24.04` with `ROUTE_ADMISSION ... reason=github-ok`. The family run was a
+`workflow_dispatch` with `-f selftest_name=device-owner-carry`.
+
+### In-game proof (run 50622519444, default leg, verbatim)
+
+```
+== OW4: the device owner rides a survival break ==
+  block(22,100,6) = fluxnetworks:flux_plug
+  network(22,100,6) = Flux Plug at 22,100,6: 0/800000 FE (comparator 0, network 7001, limit 800000 FE/t, priority 0, t=8202)
+  saved owner before the break: 22, 100, 6 has the following block data: "a93fd262f69f3c0cb31d32896c278848"
+  carried fluxnetworks:flux_plug: energy=0 network=7001 stored_energy=0 has_config=1 block_entity_data=1 owner=a93fd262f69f3c0cb31d32896c278848
+DEVICE-OWNER-CARRY: the survival break's drop carried player_uuid (parsed as the host's) in minecraft:block_entity_data; the successor read is blocked(no-non-player-block-placement) because a dispenser drops a plain BlockItem and a player placement re-sets the owner from the placer
+```
+
+The named inverted leg, verbatim tail (run 50626098191):
+
+```
+  SELFTEST(device-owner-carry): expecting the drop NOT to carry the host's player_uuid (this must fail)
+FAIL: SELFTEST inverted-device-owner-carry: the drop parsed the host's player_uuid, as it should (selftest: must fail)
+EXIT:1
+```
+
+### Coverage
+
+| Family | State | Where |
+|---|---|---|
+| a survival break's drop carries the device owner | **tested** | OW4: the drop's `block_entity_data` parsed `owner=a93fd262...` (the 7001 owner) |
+| an otherwise untouched device with an owner is not plain | **tested (unit)** | `a_broken_device_carries_its_owner`: owner-only carries, no owner stays `None` |
+| the carry patch writes the owner beside config/energy | **tested (unit)** | `the_carry_patch_carries_the_device_owner` |
+| the parsed owner is fail-capable under a named family | **tested** | run 50626098191 `SELFTEST=device-owner-carry`: FAIL + `EXIT:1` with the required marker |
+| a non-player placement restores the carried owner | `blocked(no-non-player-block-placement)` | the pin's dispenser drops a plain BlockItem (`dispenser.rs` default method; only shulker box/chest place), upstream registers no dispense behaviour, and a player placement re-sets the owner (OW1). Measured in run 50617901273: the dispenser held the carried plug with its payload and placed nothing |
+| the controller's owner through a break | **not ported** | `controller_carry_patch` stays config+buffer; the device family is what this slice carries |
+| curios slots | `blocked(no-curio-surface)` | unchanged row |
+
+### Deviations
+
+1. **Upstream does not restore the owner either.** `FluxBlockLoot.createDevice` copies only
+   `FLUX_CONFIG` + `STORED_ENERGY`, and `setPlacedBy` re-sets the owner only for a `Player`; the
+   saved `player_uuid` never travels through upstream's item. This port's drop is the saved
+   compound as `minecraft:block_entity_data`, so carrying the owner there is the port's
+   documented carry route (the same one that carries energy/settings), adopted because the
+   owner is persisted device state the access guard consumes. No player-observable change
+   today: the only placement path that applies the payload has a placer who overwrites it.
+2. **The successor read is blocked, not ported.** The brief's dispenser placement has no
+   referent at this pin (see the coverage row); the e2e asserts the drop half and records the
+   block in its own DEVICE-OWNER-CARRY line. The `blocked` reason is the pin's dispenser
+   default behaviour, not a harness limitation.
+3. **OW4 uses the host's join as the owner source.** The owner phases run before the BK
+   helpers exist, and the guest session closes at OW3; OW1/DJ1 already prove a guest placement
+   and join set the owner, so OW4 re-uses that rule with the host and asserts the same carry.
+
+Skills: superpowers/using-superpowers, writing-plans, test-driven-development, systematic-debugging, verification-before-completion; BeautifulRust/rust-best-practices
+
+Visual: screenshots read-open 18 frame(s), sha256 3942c16400759468 (arm-down-false), ab33e9c2b186cfb7 (arm-down-true), 3a261639aae1a316 (arm-east-disarmed), 904dc4e1cca5038e (arm-east-false), 8bc275a6e008630d (arm-east-true), 810c2953e239b534 (arm-north-false), 94f3cddcd72057d9 (arm-north-true), c0ebe3404f3132d6 (arm-south-false), 8259e8492cabcf21 (arm-south-true), cc559a5340ddc0b2 (arm-up-false), fd7c0a1fb677fa3c (arm-up-true), 6e9b2a24d20db6a7 (arm-west-false), 03de2dbbc80e2139 (arm-west-true), 025759a4f9b5d586 (breakkeep-empty), 9f2b9d53ccf09f2e (breakkeep-restored), f30efa5c3d542508 (device-owner-carry), ebb8ce979fa587df (device-owner-join), c0e72c789cb9c213 (device-owner), verdict recorded (device-owner-carry shows the chat overlay of the carried flux plug's block_entity_data with player_uuid a93fd262f69f3c0cb31d32896c278848 - the parsed 7001 owner - and network_id 7001, exactly OW4's parsed owner; device-owner shows the guest's saved uuid 404198aacc6430219fdf8766c0d0096c on the block entity with the two plug reads t=2307/t=2336 bracketing the blocked membership line; device-owner-join shows the plug reads t=2433/t=2601 and the blocked line with the plug hidden behind the guest's player model, so no render claim is made for it; breakkeep-restored shows the placed herculean storage's components - stored_energy 5000000, network 6060, player_uuid a93fd262..., priority 21 - and the device line 5000000/16000000 FE, network 6060, priority -999979, t=9459, while breakkeep-empty is the same camera after the removal ('Changed the block at -2, 100, 2') with no fresh readout: a clear differential; in the twelve arm frames the connector renders at the crosshair and the up/down arms show a visible extension above/below in their true frames absent in false, while the four side arms are not visually separable at that camera, so the parsed boolean reads remain the directional evidence), PNGs deleted
+
+CI: backend=github (ROUTE_DECISION backend=github kind=full runner_label=ubuntu-24.04); single backend: no other backend tried
+
+### Changelog for 0.2.33
+
+> The device owner rides a break: a broken flux device's drop now carries its saved
+> player_uuid in the minecraft:block_entity_data payload (upstream TileFluxDevice.mOwnerUUID),
+> so a placement that does not come from a player restores it - a player placement still
+> re-sets it from the placer exactly as upstream's setPlacedBy does. Proven in game: a plug
+> joined to 7001 (owner a93fd262...) was survival-broken and its drop parsed owner=a93fd262...
+> from the payload; the SELFTEST=device-owner-carry inversion fails EXIT:1 as required. The
+> successor read is blocked(no-non-player-block-placement): the pin's dispenser drops a plain
+> BlockItem (only shulker boxes and chests are placed) and upstream registers no dispense
+> behaviour. Package 228596 B, sha256
+> d3af5ad5d11d1726838e24fede72366a67b534bb396bb2ea5adeed8c53511025, check and fits (7ec3f5b)
+> exit 0, verify-sdk-package green, 136 tests.
+
+### Package
+
+- Delivered `fluxnetworks.hmod` **228,596 B**, sha256
+  `d3af5ad5d11d1726838e24fede72366a67b534bb396bb2ea5adeed8c53511025`, version inside
+  **0.2.33**, no packed `Cargo.lock`.
+- Hosted run 50622519444 rebuilt it twice byte-identical (`BUILD_CMP=identical`, both
+  `d3af5ad5...1025`), `check` EXIT:0 and `fits` (`7ec3f5b made for`) EXIT:0; `gh-slice.sh
+  mirror` deployed those exact bytes (the family run 50626098191 produced the same sha).
+
+## Next slice
+
+**A device menu/screen surface**: the port declares block entities and energy buffers but no
+menu or screen at all (0 `MenuPart`/`ContainerPart` in `src/lib.rs`), and the jar's device GUIs
+are not carried (README "What does not work": the controller's GUI screens are absent). Fits
+`machines` (menus/screens at API 10/16/19/20/51 over the same block entities). In game: open a
+storage's menu with `ctl screen`, click a slot with `ctrl click-slot`, move a carried flux dust
+into it and assert the slot readback, with a `SELFTEST=menu-surface` inversion flipping the slot
+count.
+
+## Slice 50 - the device menu, observed in game (0.2.34)
+
+**Pin:** Horizon `7ec3f5b46c2cd06bff377e8080bffef3e7edff19` + horizon-mixins
+`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`, launcher 0.2.110, `package_format` 6,
+`content_api` "0.2". **Version 0.2.34** (gate: registry `main` head **0.2.32** and the open
+`submit/fluxnetworks-0.2.33` PR **#3347**, so **0.2.34 unused**). Class `content`, tier
+`machines`, licence MIT rank 0. No publishing in this slice.
+
+The scoped goal, verbatim from the previous tail `## Next slice`:
+
+> **A device menu/screen surface**: the port declares block entities and energy buffers but no
+> menu or screen at all (0 `MenuPart`/`ContainerPart` in `src/lib.rs`), and the jar's device GUIs
+> are not carried (README "What does not work": the controller's GUI screens are absent). Fits
+> `machines` (menus/screens at API 10/16/19/20/51 over the same block entities). In game: open a
+> storage's menu with `ctl screen`, click a slot with `ctrl click-slot`, move a carried flux dust
+> into it and assert the slot readback, with a `SELFTEST=menu-surface` inversion flipping the slot
+> count.
+
+### Gate first (cites, before any edit)
+
+- `licence-gate.py fluxnetworks` -> `fluxnetworks: MIT  status=ported -> dispatchable`
+  (exit 0); `dispatch-gate.py fluxnetworks` -> `fluxnetworks: licence -> MIT: ok` and
+  `fluxnetworks: registry -> OURS on main (status=ported): publish an Update, never an Add`
+  (exit 0).
+- `check-skills.py --brief var/migration/brief-slice-fluxnetworks-topup.md` -> `SKILLS GATE: PASS`
+  (exit 0).
+- Manifest re-measured before any edit: `version = "0.2.33"`, `horizon = 7ec3f5b...`,
+  `mixins = e59da90...`, `game = "26.3"`. Delivered package **228,596 B**,
+  sha256 `d3af5ad5...1025`.
+- Registry state from `gh` before acting: `mods/fluxnetworks.toml` on `main` heads **0.2.32**;
+  `gh pr list -R horizon-rust/horizon-mods --state open --search fluxnetworks` -> **#3347
+  `Update fluxnetworks 0.2.33` (OPEN)**. **0.2.34 unused.** No PR was opened or touched.
+- Jar census re-derived (read only, no decompile) at
+  `../_shared/evidence/fluxnetworks/menu-surface/jar-census.txt`: the jar carries
+  `register/RegistryMenuTypes.class`, `common/connection/FluxMenu.class` and the
+  `client/gui/**` screens; upstream `FluxMenu.java` adds **0** slots (`addSlot`/`slots.add`
+  hits 0) and the only item handler in `src/main/java` is `CuriosIntegration.java`
+  (accessory slots, the port's `blocked(no-curio-surface)`), so the device GUI has no item
+  inventory.
+
+### Upstream model (analysis; clean-room rewrite)
+
+`SonarSonic/Flux-Networks` `1.21` @ `ea8b6e0` (analysis clone, MIT):
+
+| File | What it fixes |
+|---|---|
+| `register/RegistryMenuTypes.java` | one `fluxnetworks:flux_menu` type for every device, bound to a `TileFluxDevice` by the open packet |
+| `common/connection/FluxMenu.java` | a communication menu only: no `addSlot`, `quickMoveStack` reads `slots.get(pIndex)` |
+| `client/gui/GuiFluxDeviceHome.java`, `client/gui/tab/*` | the device GUI: button/tab screens over the menu (home, selection, wireless, connections, statistics, members, settings, create) |
+| `client/gui/basic/GuiFluxCore.java` | `renderNavigationPrompt` for the no-selected-network state |
+
+The pin's native shape used here: a content menu type
+(`data/fluxnetworks/horizon/menu/device_menu.json`), a block container
+(`Registrar::block_container`), a scoped `MenuPart` and a `Screen` on the block entity's part.
+
+### What changed
+
+| File | Change |
+|---|---|
+| `src/runtime.rs` | `menu_cell_limit(is_flux_item, engine_limit)` - the cell keeps the engine's stack limit for this mod's items and refuses others (0) - 1 test (`the_device_menu_cell_takes_only_flux_items`) |
+| `src/lib.rs` | `DEVICE_MENU`/`DEVICE_MENU_SLOTS`/`DEVICE_MENU_CELL`; a one-slot `ModContainer` with the menu on every device and the controller (no automation face); `menu_part`; `DeviceMenuPart::menu_slot_rules`; `Screen` on `DevicePart`/`ControllerPart`; `Hooks::right_click_block` -> `device_right_click` (opens the menu through `Player::open_menu`) |
+| `data/fluxnetworks/horizon/menu/device_menu.json` | the menu type: one container slot |
+| `tools/e2e.sh` | **MN1-MN3** after OW4: a storage's menu opens (container screen, 37 slots), its cell refuses a carried vanilla item (cursor keeps it, container empty), takes 16 flux dust (cursor empty, container 16), and a reopened menu reads the same 16; a `SELFTEST=menu-surface` inversion, a `menu-surface.png` frame, the PASS clause |
+| `README.md`, `horizon-mod.toml`, `Cargo.toml` | the menu described; 0.2.33 -> **0.2.34** |
+
+### TDD red then green (hosted)
+
+| Run | Head | Result |
+|---|---|---|
+| **RED** 50634996961 | `4d9e268` | ladder red exactly on the new test: `unit.log` `EXIT:101`, 4 `E0425 cannot find function menu_cell_limit` errors (the test's four calls); `fmt EXIT:0`; the e2e job skipped by the `needs: ladder` gate |
+| fmt 50637496991 | `608f1d7` | ladder red at `fmt --check` (two import-list reflows): no product defect |
+| e2e attempts on the way | 50638411819, 50644648778, 50649173977, 50657174881 | each a harness/product-boundary finding, not a menu defect: the pin's plain-click path opens no native mod block menu (the menu never opened; fixed with `right_click_block` + `Player::open_menu`), the client's screen slot list does not show a mod block menu's container slot (the readback moved to the block entity's own slots), and one source-slot scan clicked the wrong stack (exact seeded slots instead) |
+| **GREEN** 50667664286 | `8381efe1` | ladder `EXIT:0`: fmt `EXIT:0`, clippy `EXIT:0` (0 warnings), unit **137 passed**, 0 failed; package x2 `BUILD_CMP=identical`; `CHECK_EXIT=0`, `FITS_EXIT=0` (`7ec3f5b made for`); default e2e **PASS + EXIT:0**; inverted generic `SELFTEST=1` **FAIL + EXIT:1**; `SHOT_GATE=PASS frames=19` |
+| **FAMILY** 50672625190 | `8381efe1` | default e2e **PASS + EXIT:0**; inverted `SELFTEST=menu-surface` **FAIL + EXIT:1** at `FAIL: SELFTEST inverted-menu-surface: the cell refused the vanilla item and the cursor kept it, as it should (selftest: must fail)`; `SHOT_GATE=PASS frames=19` |
+
+Route: `ROUTE_DECISION backend=github kind=full runner_label=ubuntu-24.04` (the dispatch probe;
+the runs themselves were push-triggered on `test/github-actions-fluxnetworks`). At the probe the
+admission gate refused with `circuit-open: queue-stalled` (Sengi credits-exhausted, Groundbox
+quota-exhausted, Cloudflare ineligible for slice kinds); the push runs were queued on GitHub and
+completed. The family run was a `workflow_dispatch` with `-f selftest_name=menu-surface`.
+
+### In-game proof (run 50667664286, default leg, verbatim)
+
+```
+== MN1: a storage opens its device menu; the cell refuses a vanilla item ==
+  block(26,100,26) = fluxnetworks:herculean_flux_storage
+  menu: {"screen":"container","slots":37,"carried":null}
+  after the vanilla click: container 'empty', carried 'minecraft:dirt x4'
+MENU-VANILLA-REFUSED: the device menu opened and its cell refused a carried vanilla item (cell empty, cursor kept 4 dirt)
+== MN2: the same click with flux dust lands in the cell ==
+  carried after the pickup from 10: fluxnetworks:flux_dust x16
+  after the dust click: container 'fluxnetworks:flux_dust x16', carried 'empty'
+MENU-FLUX-ACCEPTED: the same click with 16 flux dust filled the cell and emptied the cursor
+== MN3: closing and reopening reads the cell back from the block entity ==
+  container after the reopen: fluxnetworks:flux_dust x16
+MENU-PERSISTED: the reopened device menu read the same 16 flux dust from its saved cell
+```
+
+The named inverted leg, verbatim tail (run 50672625190):
+
+```
+  SELFTEST(menu-surface): expecting the cell to have taken the vanilla item (this must fail)
+FAIL: SELFTEST inverted-menu-surface: the cell refused the vanilla item and the cursor kept it, as it should (selftest: must fail)
+EXIT:1
+```
+
+### Coverage
+
+| Family | State | Where |
+|---|---|---|
+| a device opens a menu on right-click | **tested** | MN1: `screen: container`, 37 slots (1 cell + 36 player) on `fluxnetworks:herculean_flux_storage` |
+| the menu's item cell keeps the engine limit for this mod's items | **tested** | MN2: 16 flux dust moved into the cell and the cursor emptied |
+| the cell refuses a vanilla item | **tested** | MN1: the dirt click left the cursor holding it and the container empty |
+| the cell is saved by the block entity | **tested** | MN3: close + reopen read the same 16 |
+| the refusal is fail-capable under a named family | **tested** | run 50672625190 `SELFTEST=menu-surface`: FAIL + `EXIT:1` with the required marker |
+| the device access check on the menu (`TileFluxDevice.canPlayerAccess`) | **not ported** | the next slice; the commands keep the access rule |
+| the GUI's tabs/buttons (wireless toggles, member/security pages, statistics) | **not ported** | client screens; the command surface stands in |
+| curios slots | `blocked(no-curio-surface)` | unchanged row |
+
+### Deviations
+
+1. **Upstream `FluxMenu` has no item slots; the port's menu has one.** The pin's menu surface
+   needs a container, so the device menu carries one cell. Its rule is the mod's own content
+   (`menu_cell_limit`), not upstream's (there is nothing upstream to mirror).
+2. **The right-click is the mod's own hook, not the engine's block use.** At this pin a plain
+   click opens no native mod block menu (bibliocraft recorded the same measurement; this port's
+   run 50638411819 saw `screen: playing` after `interact`). `Hooks::right_click_block` calls
+   `Player::open_menu` against the block entity, as a block's `getMenuProvider` would.
+3. **The client's screen slot list is not the readback for the container slot.** The `ctl screen`
+   slot list showed the cell empty while the server held the stack (run 50649173977) and a stale
+   stack in a pre-click capture (run 50667664286), so the e2e reads the block entity's own slots
+   (`ctl container`) and the cursor (`ctl screen .carried`); the menu frame is the visual check.
+4. **The cell is a plain item buffer.** It takes this mod's items and keeps them in the block
+   entity (they ride the engine's container spill/save); nothing charges or consumes them yet.
+5. **No access check on the menu.** Upstream's `FluxMenu.stillValid`/`canPlayerAccess` is not
+   applied; the command surface keeps the security rule.
+
+Skills: superpowers/using-superpowers, writing-plans, test-driven-development, systematic-debugging, verification-before-completion; BeautifulRust/rust-best-practices
+
+Visual: screenshots read-open 4 frame(s), sha256 3f756947d0cb6583ae1de61c0072716013d6ffabc7476a9d1a245a9a9f055e34 (menu-surface), 1435c6f2bcda220dd2e696b2286d68099a01359e737eff97c7fae2af0ed9dbeb (breakkeep-restored), bd511495dcb5d8ef07ea88d9b3f96b04f699ea71aafdadf5765ca7bf707b570c (breakkeep-empty), 41bbbb721c191bf52e6271df5618aa2b7bd09525e12eae8592ddd3f81ab19a89 (family run menu-surface), verdict recorded (menu-surface shows the Herculean Flux Storage panel with the one cell holding 16 flux dust and the Inventory grid, matching MN3's parsed 16; breakkeep-restored shows the placed storage with its stored_energy/network/priority overlay while breakkeep-empty is the same camera after the removal - a clear differential), PNGs deleted
+
+CI: backend=github (ROUTE_DECISION backend=github kind=full runner_label=ubuntu-24.04); single backend: no other backend tried
+
+### Changelog for 0.2.34
+
+> The device menu lands: right-clicking any flux device (or the controller) opens
+> a block menu with one item cell, held by the block entity. The cell takes this
+> mod's items and refuses others, and its contents survive closing the menu.
+> Proven in game: a storage opened its 37-slot menu, refused a carried vanilla
+> item with the cursor keeping it (container empty), took 16 flux dust (cursor
+> empty, container 16), and a reopened menu read the same 16 from the saved block
+> entity. The SELFTEST=menu-surface inversion fails EXIT:1 as required. Package
+> 233010 B, sha256 bf90ecc2e37413de0df50b4c0ffdfeabcb66b34d1e181105c33eb812a1094309,
+> check and fits (7ec3f5b) exit 0, verify-sdk-package green, 137 tests.
+
+### Package
+
+- Delivered `fluxnetworks.hmod` **233,010 B**, sha256
+  `bf90ecc2e37413de0df50b4c0ffdfeabcb66b34d1e181105c33eb812a1094309`, version inside
+  **0.2.34**, no packed `Cargo.lock`.
+- Hosted run 50667664286 rebuilt it twice byte-identical (`BUILD_CMP=identical`, both
+  `bf90ecc2...4309`), `check` EXIT:0 and `fits` (`7ec3f5b made for`) EXIT:0; `gh-slice.sh
+  mirror` deployed those exact bytes (the family run 50672625190 produced the same sha).
+
+## Next slice
+
+**The device access check on the menu** (this slice's deviation 5; upstream
+`TileFluxDevice.canPlayerAccess` at `:397-405` and `FluxMenu.stillValid`): the menu's
+`MenuPart` currently ignores who opened it. `menu_slot_rules` gets `context.player`, and the
+port already has `device_access_allowed` (owner-or-network access) plus the security store,
+so the rule is expressible: a player the device or network blocks may open the screen but not
+move items. Fits `machines` (the same menu and access rule, no new surface). In game: the LAN
+guest opens a 7001 device's menu while BLOCKED on that private network and its carried flux
+dust click is refused (cell empty, cursor kept), while the owner's same click lands; a
+`SELFTEST=menu-access` inversion flips the guest's carried read.
+
+## Slice 51 - the device access check on the menu (0.2.35)
+
+**Pin:** Horizon `7ec3f5b46c2cd06bff377e8080bffef3e7edff19` + horizon-mixins
+`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`, launcher 0.2.110, `package_format` 6,
+`content_api` "0.2". **Version 0.2.35** (gate: registry `main` head **0.2.33** and the
+open `submit/fluxnetworks-0.2.34` PR **#3451**, so **0.2.35 unused**). Class
+`content`, tier `machines`, licence MIT rank 0. No publishing in this slice.
+
+The scoped goal, verbatim from the previous tail `## Next slice`:
+
+> **The device access check on the menu** (this slice's deviation 5; upstream
+> `TileFluxDevice.canPlayerAccess` at `:397-405` and `FluxMenu.stillValid`): the menu's
+> `MenuPart` currently ignores who opened it. `menu_slot_rules` gets `context.player`, and the
+> port already has `device_access_allowed` (owner-or-network access) plus the security store,
+> so the rule is expressible: a player the device or network blocks may open the screen but not
+> move items. Fits `machines` (the same menu and access rule, no new surface). In game: the LAN
+> guest opens a 7001 device's menu while BLOCKED on that private network and its carried flux
+> dust click is refused (cell empty, cursor kept), while the owner's same click lands; a
+> `SELFTEST=menu-access` inversion flips the guest's carried read.
+
+### Gate first (cites, before any edit)
+
+Evidence: `../_shared/evidence/fluxnetworks/menuaccess/gate.md` (+ `jar-census.txt`;
+`slot-status-start` not needed - hosted only). `licence-gate.py` exit 0
+(`MIT status=ported -> dispatchable`), `dispatch-gate.py` exit 0 (OURS on main: Update
+route), `precheck-mod.py` exit 3 (already ported, continuation). Manifest re-measured
+0.2.34 at 7ec3f5b, delivered package 233,010 B `bf90ecc2…4309`. Registry via `gh`:
+main heads 0.2.33, PR #3451 (`Update fluxnetworks 0.2.34`) OPEN. Jar census:
+`FluxMenu.class`, `TileFluxDevice.class`, `AccessLevel.class`, `SecurityLevel.class`
+present. Upstream (`@ea8b6e0`, analysis only): `TileFluxDevice.onPlayerInteract`
+(`:160-177`) is the one menu-open path and gates on `canPlayerAccess` (`:397-405`:
+a valid network protects, the device owner passes, else the network's `canUse`);
+`FluxMenu.stillValid` (`:34-41`) checks chunk-loaded + same level only;
+`Messages.onDeviceBuffer` (`:242`) gates device writes the same way. Pin surfaces per
+part: `MenuSlotRulesEvent.context` (`MenuSlotContext {player, pos, slots}`, hook
+version 4), `MenuPart::menu_slot_pickup` + `MenuSlotPickupEvent` (same context,
+`may_pickup`), `PlayersHost::player(uuid)`, `PlayerRef::level(host)`,
+`BlockEntitiesHost::block_entity` / `BlockEntityRef::data`, the port's
+security/creation/player stores and `device_access_allowed`. Verdict: **implement**;
+no part is `blocked(<symbol>)`.
+
+### What changed
+
+| File | Change |
+|---|---|
+| `src/runtime.rs` | `menu_cell_limit_for(has_access, is_flux_item, engine_limit)` (no access -> 0) and `menu_cell_pickup(has_access)` - 1 test (`the_menu_cell_refuses_a_player_without_device_access`) |
+| `src/lib.rs` | `menu_access_allowed(host, context)` resolving `context.player`/`context.pos` (the online player, its level, the block entity's data, the security store, `access_of`, `device_access_allowed`); `DeviceMenuPart::menu_slot_rules` applies it and `menu_slot_pickup` refuses the take |
+| `horizon-mod.toml`, `Cargo.toml` | 0.2.34 -> **0.2.35**; description names the menu's access rule |
+| `README.md` | the menu bullet says a blocked player opens the screen but moves nothing |
+| `tools/e2e.sh` | **MA0-MA4** after MN3 on MN's storage: emptied; the LAN guest joins it to a fresh network 7100 and owns it, makes it private and blocks the host by its parsed `/list` name; the host's dust click is refused, the same click lands once USER, a blocked take moves nothing, a USER take empties the cell; `menu-access.png` frame; the PASS clause |
+
+### TDD red then green (hosted)
+
+| Run | Head | Result |
+|---|---|---|
+| **RED** 50683762495 | `0c7b6d6` | ladder red exactly on the new test: `unit.log` `EXIT:101`, 6 `E0425` errors (the test's calls to `menu_cell_limit_for`/`menu_cell_pickup`); `fmt.log` `EXIT:0`; e2e skipped by the `needs: ladder` gate |
+| fmt 50686044963 | `0c7b6d6` | ladder red at `fmt --check` (one `Some(access_of(...))` wrap): no product defect |
+| unit 50687905442 | `68bb289` | unit `EXIT:101` `E0599`: `block_entity_data` is not a `&dyn Host` method (it is `BlockEntityRef::data`) |
+| e2e 50690009643 | `5d678ad` | ladder **green** (fmt/clippy `EXIT:0`, unit **138 passed**), package x2 identical, check/fits 0; e2e failed at MA1: the member command ran before the guest rejoined |
+| e2e 50709637955 | `3200920` | e2e failed at MA1: the store poll ran out before the queued member command executed |
+| e2e 50713483889 | `d7da635` | e2e failed at MA1: the chat reply parsed but the store file committed later (member line on disk seconds after) |
+| e2e 50717720403 | `9d0cbcd` | e2e failed at MA1: the guest's `interact` on the device answered `ok:true, screen: playing` - no menu opens for a LAN guest at this pin (the host's identical click opens it) |
+| e2e 50728033583 | `b819c32` | the same guest menu open (menu wait + guest log captured; the store leg green) |
+| e2e 50737883865 | `b819c32` | e2e failed at WP1 (slice 8): a skeleton killed the player mid-run and the held stack never charged again - identical package bytes to the passing runs, so a pre-existing harness flake |
+| e2e 50746124197 | `fa9150c` | e2e failed at MA1: the console join made the host the 7001 owner record, so `member` answered "The network owner cannot be changed." |
+| e2e 50753414350 | `4753470` | the same refusal after `data merge block`: OW4 had already joined 7001 as the host in this world |
+| e2e 50766684100 | `135996a` | e2e failed at MA1: "The operation requires admin access to perform" - `ctrl command` acts as the host player, not as an owner console |
+| **GREEN** 50785122561 | `2bdadb6` | ladder `EXIT:0`: fmt `EXIT:0`, clippy `EXIT:0` (0 warnings), unit **138 passed**, 0 failed; package x2 `BUILD_CMP=identical`; `CHECK_EXIT=0`, `FITS_EXIT=0`; default e2e **PASS + EXIT:0**; generic inverted `SELFTEST=1` **FAIL + EXIT:1** (`SELFTEST inverted-networkscap-first … (selftest, must fail)`); `SHOT_GATE=PASS frames=20` |
+| **FAMILY** 50798259332 | `fa9150c` (harness fix only) | default e2e **PASS + EXIT:0**; inverted `SELFTEST=menu-access` **FAIL + EXIT:1** at `FAIL: SELFTEST inverted-menu-access: the blocked player's carried dust was kept, as it should (selftest: must fail)`; ladder green, package x2 identical, check/fits 0, `SHOT_GATE=PASS frames=20` |
+
+Route: `ROUTE_DECISION backend=github kind=full runner_label=ubuntu-24.04` on every dispatch
+(the push-triggered runs inherit the same backend; the family run was a `workflow_dispatch` with
+`-f selftest_name=menu-access`). The `prepare` push runs of 50798243129 was cancelled by the
+workflow's own concurrency group when the family dispatch superseded it, as designed.
+
+### In-game proof (run 50798259332, default leg, verbatim)
+
+```
+== MA0: empty the cell MN3 left filled ==
+  took from the cell: fluxnetworks:flux_dust x16
+MENU-EMPTIED: the 16 flux dust MN3 left in the cell went back to the inventory
+== MA1: the LAN guest owns 7100, blocks the host; the host's dust click is refused ==
+  host player name (parsed /list): Player19312
+  guest reply: Network id set to 7100.
+  the storage after the guest's join: Flux Storage at 26,100,26: 0/16000000 FE (comparator 0, network 7100, limit 120000 FE/t, priority -1000000, t=8809)
+  guest reply: Network 7100 security set to Private.
+  guest reply: Player19312 is now a member of network 7100 with blocked access.
+  security.tsv members of 7100: a03a83dcfe2632869278c3a39ae69e18:3
+  menu: {"screen":"container","slots":37,"carried":null}
+  carried after the pickup from 9: fluxnetworks:flux_dust x16
+  after the blocked click: container 'empty', carried 'fluxnetworks:flux_dust x16'
+MENU-ACCESS-REFUSED: a player BLOCKED on the private 7100 opened the device menu (container screen parsed) and its carried 16 flux dust click left the cell empty with the cursor still holding the dust
+== MA2: as a USER, the same click lands in the same cell ==
+  guest reply: Player19312 is now a member of network 7100 with user access.
+  security.tsv members of 7100: a03a83dcfe2632869278c3a39ae69e18:2
+  after the user click: container 'fluxnetworks:flux_dust x16', carried 'empty'
+MENU-ACCESS-USER: the same player as a USER on the same network placed the 16 flux dust (container 16, cursor empty) where its blocked click placed nothing
+== MA3: blocked again, the take from the filled cell moves nothing ==
+  guest reply: Player19312 is now a member of network 7100 with blocked access.
+  security.tsv members of 7100: a03a83dcfe2632869278c3a39ae69e18:3
+  after the blocked take click: container 'fluxnetworks:flux_dust x16', carried 'empty'
+MENU-ACCESS-PICKUP-REFUSED: the blocked player's take click on the filled cell moved nothing (the cell kept its 16 and the cursor stayed empty)
+== MA4: as a USER, the take empties the cell into the cursor ==
+  guest reply: Player19312 is now a member of network 7100 with user access.
+  security.tsv members of 7100: a03a83dcfe2632869278c3a39ae69e18:2
+  after the user take click: container 'empty', carried 'fluxnetworks:flux_dust x16'
+MENU-ACCESS-PICKUP-ALLOWED: as a USER the same take click emptied the cell into the cursor (16 flux dust), the fail-capable pair of MA3
+EXIT:0
+```
+
+The named inverted leg, verbatim tail (run 50798259332):
+
+```
+  SELFTEST(menu-access): expecting the dust to have landed (this must fail)
+FAIL: SELFTEST inverted-menu-access: the blocked player's carried dust was kept, as it should (selftest: must fail)
+EXIT:1
+```
+
+Both runs' logs are mirrored at
+`../_shared/evidence/github-actions-probes/fluxnetworks/run-{50785122561,50798259332}/`
+and copied to `../_shared/evidence/fluxnetworks-e2e/e2e-slice51-gh-{launcher,selftest}.log`.
+
+### Coverage
+
+| Family | State | Where |
+|---|---|---|
+| the cell refuses a blocked player's placement | **tested** | MA1: container empty, cursor kept 16 |
+| the same click lands once the player is a USER | **tested** | MA2: container 16, cursor empty |
+| the blocked player's take is refused (`menu_slot_pickup`) | **tested** | MA3: cell 16, cursor empty |
+| the USER take empties the cell (the fail-capable pair) | **tested** | MA4: cell empty, cursor 16 |
+| the refusal is fail-capable under a named family | **tested** | family run 50798259332 `SELFTEST=menu-access`: FAIL + `EXIT:1` with the marker |
+| the access rule (owner-or-network, unlinked open) | **unit-tested** | `device_access_allowed` + `the_menu_cell_refuses_a_player_without_device_access` (138 tests) |
+| a LAN guest opening its own device menu | **not drivable at this pin** | measured run 50728033583: the guest's `interact` on a device answered `ok:true` with `screen: playing` and no menu (the host's identical click opens it); the rule is player-generic and is proven with the host as the blocked player |
+| closing the menu for a blocked player (`FluxMenu.stillValid`/`canPlayerAccess` refusal at open) | **not ported** | `menu_still_valid` gets no `Host`, so the device's network cannot be read there; the cell rule is the enforceable surface (deviation 1) |
+| curios slots | `blocked(no-curio-surface)` | unchanged row |
+
+### Deviations
+
+1. **The screen still opens for a blocked player.** Upstream refuses the open
+   itself (`onPlayerInteract` answers `ACCESS_DENIED`); the pin's menu hooks can
+   only refuse slots, so the port keeps the screen open and refuses the cell
+   (place and take).
+2. **The blocked player in the in-game proof is the host.** A guest's own
+   `interact` on a device opens no menu at this pin (measured, run
+   50728033583), so the guest cannot be driven into its own menu; the host can,
+   and the rule keys only on `context.player`. The guest is the network owner
+   and runs the member flips; the host is its BLOCKED/USER member. The guest
+   menu-open limitation is recorded above.
+3. **Client prediction may allow one click first.** The security store is
+   server-side; a client's own `menu_slot_rules` sees the public default and
+   can predict a placement the server then refuses and resyncs. The final
+   parsed state is the server's.
+4. **Harness facts measured on the way** (kept in the attempt table): a
+   `ctrl command` acts as the host player, not an owner console; a console join
+   records the host as the network owner; the security store file commits after
+   the chat reply.
+
+Skills: superpowers/using-superpowers, writing-plans, test-driven-development, systematic-debugging, verification-before-completion; BeautifulRust/rust-best-practices
+
+Visual: screenshots read-open 1 frame(s), sha256 e30f72dfd86a56e0b139674fb94a301bfab7525e9edbf378f6dce7f5f01ef954 (menu-access, family run 50798259332), verdict recorded (the frame shows the open Herculean Flux Storage menu panel with its one cell and the Inventory grid; the cell's contents are not drawn client-side at this pin - notes slice 50 deviation 3 - so the 16 is the server readback, no pixel claim), PNGs deleted
+
+CI: backend=github (ROUTE_DECISION backend=github kind=full runner_label=ubuntu-24.04); single backend: no other backend tried
+
+### Changelog for 0.2.35
+
+> The device menu now keeps the device's access rule: a player the device or
+> its network blocks may open the screen but can neither put a stack in the
+> menu's cell nor take one out, while a permitted player's same click lands.
+> Proven in game: a player BLOCKED on the private 7100 opened the menu, its
+> carried 16 flux dust click left the cell empty with the cursor kept, the same
+> click placed 16 once USER, a blocked take moved nothing, and a USER take
+> emptied the cell into the cursor; the `SELFTEST=menu-access` inversion fails
+> `EXIT:1` as required. Package 234369 B, sha256
+> 84cacc88c12af199ea2dcc224e0840554b2760842325abee7dec2b4a8e0f898c, check and
+> fits (7ec3f5b) exit 0, verify-sdk-package 1/1, 138 tests.
+
+### Package
+
+- Delivered `fluxnetworks.hmod` **234,369 B**, sha256
+  `84cacc88c12af199ea2dcc224e0840554b2760842325abee7dec2b4a8e0f898c`, version inside
+  **0.2.35**, 136 entries, no packed `Cargo.lock`.
+- Hosted runs 50785122561 and 50798259332 rebuilt it twice byte-identical
+  (`BUILD_CMP=identical`, both builds the same sha), `check` `EXIT:0` and `fits`
+  (`7ec3f5b made for`) `EXIT:0`; `gh-slice.sh mirror` deployed those exact bytes.
+
+## Next slice
+
+**Refuse the device menu open for a player without access** (this slice's deviation 1;
+upstream `TileFluxDevice.onPlayerInteract` answers `ACCESS_DENIED` instead of opening).
+`device_right_click` is the port's own open path, so the rule is expressible there: on a
+device the player may not use, send the exact `Access denied: No permission` line and
+consume the click (no screen). In game: a BLOCKED player's `ctl interact` on the storage
+leaves `screen: playing` and its chat gains exactly one `Access denied: No permission`
+line, while a USER's opens `screen: container` with 37 slots; a `SELFTEST=menu-open-access`
+inversion flips the blocked screen read.
+
+## Slice 52 - the device menu open is refused for a player without access (0.2.36)
+
+**Pin:** Horizon `7ec3f5b46c2cd06bff377e8080bffef3e7edff19` + horizon-mixins
+`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`, launcher 0.2.110, `package_format` 6,
+`content_api` "0.2". **Version 0.2.36** (gate: registry `main` head **0.2.33** and the open
+`submit/fluxnetworks-0.2.34` PR **#3451** titled `Update fluxnetworks 0.2.35`, so **0.2.36
+unused**). Class `content`, tier `machines`, licence MIT rank 0. No publishing in this slice.
+
+The scoped goal, verbatim from the previous tail `## Next slice`:
+
+> **Refuse the device menu open for a player without access** (this slice's deviation 1;
+> upstream `TileFluxDevice.onPlayerInteract` answers `ACCESS_DENIED` instead of opening).
+> `device_right_click` is the port's own open path, so the rule is expressible there: on a
+> device the player may not use, send the exact `Access denied: No permission` line and
+> consume the click (no screen). In game: a BLOCKED player's `ctl interact` on the storage
+> leaves `screen: playing` and its chat gains exactly one `Access denied: No permission`
+> line, while a USER's opens `screen: container` with 37 slots; a `SELFTEST=menu-open-access`
+> inversion flips the blocked screen read.
+
+### Gate first (cites, before any edit)
+
+Evidence: `../_shared/evidence/fluxnetworks/menuopen/gate.md` (the jar census there;
+hosted only, so no slot status). `licence-gate.py fluxnetworks` exit 0 (`MIT status=ported
+-> dispatchable`), `dispatch-gate.py fluxnetworks` exit 0 (OURS on main: Update route),
+`precheck-mod.py` exit 3 (already ported, continuation). Manifest re-measured at the gate:
+0.2.36 at 7ec3f5b, delivered package 235,163 B `23c38c8c…a3a3` (the package the previous
+0.2.36 attempt's hosted run 50850852578 produced). Registry via `gh`: `main` heads
+0.2.33; PR #3451 (`Update fluxnetworks 0.2.35`) OPEN. Jar census (`FluxMenu.class`,
+`TileFluxDevice.class`, `AccessLevel.class` present) and upstream analysis (`@ea8b6e0`,
+clean-room): `TileFluxDevice.onPlayerInteract` is the one menu-open path and gates on
+`canPlayerAccess` (a valid network protects, the device owner passes, else the network's
+`canUse`); the refusal line is `FluxTranslate.ACCESS_DENIED` = `Access denied: No
+permission`. Pin surfaces per part: `Hooks::right_click_block` + `RightClickBlockEvent`
+(already the port's open path, slice 50), `PlayerRef::tell(host, Text)` (the slice-16
+per-player line surface, `horizon-mod-vocab/src/host/players.rs:918` backend
+`player_tell`), the port's `device_access_inputs`/`device_access_allowed` and its
+security/creation/player stores. Verdict: **implement**; no part is `blocked(<symbol>)`.
+
+### What changed
+
+| File | Change |
+|---|---|
+| `src/runtime.rs` | `ACCESS_DENIED` (`FluxTranslate.ACCESS_DENIED`) and `device_open_refusal(linked, owner, player, network)` - `None` opens, else the exact line - 1 test (`the_device_menu_refuses_a_player_without_device_access`: unlinked open, owner passes a blocking network, a BLOCKED stranger refused with the exact line, USER/ADMIN/OWNER open, no player never refused) |
+| `src/lib.rs` | `device_right_click`: on a device (or controller) the player may not use, send the line to the **clicked player** with `PlayerRef::tell` and consume the click (`InteractionResult::Success` + `Flow::Cancel`); the screen never opens |
+| `tools/e2e.sh` | **MA0-MA6** after MN3: the cell emptied; the LAN guest joins the storage to a fresh private 7100 and blocks the host by its parsed `/list` name; MA1 the host's interact is refused (screen playing, exactly one access-denied line in the host window), MA2 as USER it opens a 37-slot container, MA3 the carried dust lands, MA4 the blocked take moves nothing, MA5 the USER take empties the cell, MA6 the blocked place with the menu still open places nothing; the `SELFTEST=menu-open-access` inversion; `menu-open-refused.png`/`menu-open-access.png` frames; the PASS clause |
+| `horizon-mod.toml`, `Cargo.toml` | 0.2.35 -> **0.2.36** (carried at the gate by the first attempt of this slice; this session kept it) |
+| `README.md` | the menu bullet: a blocked player is refused the open with the access-denied line (carried at the gate) |
+
+### TDD red then green (hosted)
+
+| Run | Head | Result |
+|---|---|---|
+| fmt 50820235621 | - | ladder red at `fmt --check` (`EXIT:1`): no product defect |
+| **RED** 50826070958 | - | unit `EXIT:101`: exactly the new test's symbols missing - 1 `E0425 cannot find value ACCESS_DENIED`, 5 `E0425 cannot find function device_open_refusal`; `fmt EXIT:0` |
+| fmt 50831868213 | - | ladder red at `fmt --check` (`EXIT:1`): no product defect |
+| e2e 50836485761 | - | ladder green (139 tests), package x2 identical; e2e red at MA1: `FAIL: the blocked click answered 0 access-denied lines, not exactly one` |
+| e2e 50850852578 | - | same, the delivered-at-gate package 235,163 B `23c38c8c…`; the server log had `[CHAT] Access denied: No permission`, the host window 0 |
+| **GREEN** 50927024630 | `463c14f` | ladder `EXIT:0`: fmt `EXIT:0`, clippy `EXIT:0` (0 warnings), unit **139 passed**, 0 failed; package x2 `BUILD_CMP=identical`; `CHECK_EXIT=0`, `FITS_EXIT=0` (`7ec3f5b made for`); default e2e **PASS + EXIT:0**; inverted generic `SELFTEST=1` **FAIL + EXIT:1**; `SHOT_GATE=PASS frames=22` |
+| **FAMILY** 50933283300 | `463c14f` | default e2e **PASS + EXIT:0**; inverted `SELFTEST=menu-open-access` **FAIL + EXIT:1** at `FAIL: SELFTEST inverted-menu-open-access: the blocked player's click opened no menu, as it should (selftest: must fail)`; package the same sha; `SHOT_GATE=PASS frames=22` |
+
+Route on both dispatches: `ROUTE_DECISION backend=github kind=full runner_label=ubuntu-24.04`
+- GitHub queued fallback (GH active 37 >= limit 20; Sengi credits-exhausted, Groundbox
+quota-exhausted, Circle token invalid per `ROUTE_RATIONALE`). The family run was a
+`workflow_dispatch` with `-f selftest_name=menu-open-access`; the green run was dispatched
+on the same branch head.
+
+### Root cause of the two e2e reds (investigated, then fixed)
+
+The refusal line was sent with `feedback(server, line)` - the command source, i.e. the
+console. The server log showed `[CHAT] Access denied: No permission` while the clicked
+player's chat window gained nothing, so MA1 counted 0. Upstream addresses the player
+(`TileFluxDevice.onPlayerInteract`), and the pin has the per-player surface
+(`PlayerRef::tell`, already proven by slice 16's superadmin line). The fix is one routing
+line in `device_right_click`; nothing else changed. The rule itself
+(`device_open_refusal`) was already correct and unit-tested - the defect was where the
+line went, which no unit test can host; MA1's before/after window count is its proof.
+
+### In-game proof (run 50927024630, default leg, verbatim)
+
+```
+  blocked click: screen playing, 'Access denied: No permission' lines 0 -> 1
+MENU-OPEN-REFUSED: a player BLOCKED on the private 7100 was refused the device menu open (the screen stayed playing) with exactly one 'Access denied: No permission' line
+  menu: {"screen":"container","slots":37,"carried":null}
+MENU-OPEN-USER: the same player as a USER opened the device menu (container screen, 37 slots) where its blocked click had been refused
+MENU-PLACE-USER: the same player as a USER put the 16 flux dust in the cell (container 16, cursor empty)
+MENU-ACCESS-PICKUP-REFUSED: the blocked player's take click on the filled cell moved nothing (the cell kept its 16 and the cursor stayed empty)
+MENU-ACCESS-PICKUP-ALLOWED: as a USER the same take click emptied the cell into the cursor (16 flux dust), the fail-capable pair of MA4
+MENU-PLACE-REFUSED: the blocked player's carried click left the cell empty with the cursor still holding the dust
+```
+
+The PASS line ends `EXIT:0`; the generic inverted leg fails at the standing NS1
+inversion (`SELFTEST inverted-networkscap-first … (selftest, must fail)`) with `EXIT:1`.
+The named inversion, verbatim tail (run 50933283300):
+
+```
+  SELFTEST(menu-open-access): expecting the blocked click to have opened the menu (this must fail)
+FAIL: SELFTEST inverted-menu-open-access: the blocked player's click opened no menu, as it should (selftest: must fail)
+EXIT:1
+```
+
+MN1-MN3, MA0-MA6, SA/SO/SI, NS, CH, EC, FR, IB, BL, WP, WS, WC, CB, BK, the recipetypes
+legs, the transfer legs, the password legs and the owner/security legs are green in the
+same run.
+
+### Coverage
+
+| Family | State | Where |
+|---|---|---|
+| a BLOCKED player is refused the menu open (no screen) | **tested** | MA1: `screen playing`, exactly one line |
+| the refusal line reaches the player's own chat | **tested** | MA1: window count 0 -> 1 (the two red runs counted 0 with the line only in the server log) |
+| a USER opens the 37-slot menu | **tested** | MA2: `{"screen":"container","slots":37}` |
+| device owner passes a blocking network, unlinked device opens, USER/ADMIN/OWNER open, no player never refused | **unit-tested** | `the_device_menu_refuses_a_player_without_device_access` (139 tests) |
+| a menu already open when the player is blocked moves no items | **tested** | MA4/MA6 (slice 51 rule, green again) |
+| the click is consumed (held item use not run) | **tested** | MA1: the empty hand's interact changed nothing else; the refusal leg's item replace/readback lines |
+| controller open refusal | **same code path, not isolated in game** | `device_right_click` covers devices and the controller; MA drives a storage |
+| a LAN guest opening its own menu | **not drivable at this pin** | slice 51 row (measured 50728033583); the rule is player-generic |
+| curios slots | `blocked(no-curio-surface)` | unchanged row |
+
+### Deviations
+
+1. **The refusal is a per-player line, not command-source feedback.** Upstream sends it to
+   the player; the port now does the same (`PlayerRef::tell`) and the console no longer
+   sees it. This supersedes the first 0.2.36 attempt's `feedback` routing, which the two
+   red runs measured as invisible to the player.
+2. **The blocked player in the in-game proof is the host.** A guest's own `interact` on a
+   device opens no menu at this pin (slice 51 deviation 2, measured); the guest is the
+   network owner driving the member flips, and the rule keys only on the clicked player.
+3. **No unit test hosts the `tell` routing.** The rule is unit-tested; the line's delivery
+   is proven in game by MA1's window-count delta. A host would be needed to unit-test it.
+4. Slice 51's deviations carry unchanged (client prediction may allow one click first; the
+   client's cell drawing is not the server readback).
+
+### Artefact cleanup
+
+Hosted only: no local build, export cache, `target/` tree or `Cargo.lock` was created by this
+session (checked: no `ports/fluxnetworks/target`, no flux export under
+`~/.cache/horizon-e2e/7ec3f5b`). The mirrored screenshot PNGs of both runs were deleted after
+the verdict + hashes were recorded; the delivered `.hmod` and the evidence logs are kept. The
+earlier failed attempt's `shots-50850852578` PNGs are not this session's artefacts and were
+left untouched.
+
+### Changelog for 0.2.36
+
+> The device menu now refuses the open itself for a player without access: on a device or
+> controller the player may not use, the click is consumed and the player's own chat gets
+> upstream's exact `Access denied: No permission` line, with no screen. Proven in game: a
+> player BLOCKED on the private 7100 clicked a storage and read `screen playing` with
+> exactly one access-denied line (0 -> 1 in its window), while the same player as a USER
+> opened the 37-slot menu where its blocked click had been refused, placed and took a
+> stack only as a USER, and the blocked take and place moved nothing with the menu still
+> open; `SELFTEST=menu-open-access` fails `EXIT:1` as required. Package 235317 B, sha256
+> 31f8ecfaabc609968670e3fe2b87e671ef0e2a56cd882c13a2548b9b51bc2a63, check and fits
+> (7ec3f5b) exit 0, verify-sdk-package 1/1, 139 tests.
+
+Skills: superpowers/using-superpowers, writing-plans, test-driven-development, systematic-debugging, verification-before-completion; BeautifulRust/rust-best-practices
+
+Visual: screenshots read-open 44 frame(s) across runs 50927024630 and 50933283300 (22 each), sha256 df82824d3204917bbe8c5e925601a5c3ddac5d02c71a7d9d9e653ec23b3141cd (menu-open-refused, 50927024630), b411461fd148e8e92554e61016c1e04f28e7330ea71bd4997c76966e4fac853c (menu-open-access, 50927024630), 05643a8a49c4a4a22b1639c414ce1ab5fe49f152cea2adad2ad44e7440d1bf9b (menu-open-refused, 50933283300), 502218f6cdd3384e6f6b0286edfa4497027345485eff813d20977bdf6f724354 (menu-open-access, 50933283300), the rest hashed in the two shots-manifest.txt files; verdict recorded (menu-open-refused shows the storage in world with NO menu panel and the exact access-denied line as the chat's last line, matching MA1; menu-open-access/menu-surface show the Herculean Flux Storage panel with its cell and Inventory grid matching MA2/MN3; menu-access shows the panel with the cell - the client cell drawing is unreliable at this pin, no pixel claim; breakkeep and arm frames corroborate their parsed families), PNGs deleted
+
+CI: backend=github (ROUTE_DECISION backend=github kind=full runner_label=ubuntu-24.04); single backend: no other backend tried
+
+Package: `fluxnetworks.hmod`, **235,317 B**, sha256
+`31f8ecfaabc609968670e3fe2b87e671ef0e2a56cd882c13a2548b9b51bc2a63`.
+
+## Next slice
+
+**The device menu on every device type** (the slice-52 coverage row "controller open refusal
+- same code path, not isolated in game" and slice 50's "the menu on every device and the
+controller"): the menu Part is attached to all five device types and the controller, but
+every menu leg so far drives one herculean storage. Attach-only-to-storage is a real
+regression the current legs cannot see. Fits `machines` (the same menu, no new surface).
+In game: place a plug, a point, the controller, a basic and a gargantuan storage, interact
+with each and assert `screen: container` with 37 slots; interact with a plain stone block
+and assert `screen: playing` (the differential); a `SELFTEST=menu-every-device` inversion
+flips one type's screen read.
+## Slice 53 - the device menu on every device type (0.2.37)
+
+**Pin:** Horizon `7ec3f5b46c2cd06bff377e8080bffef3e7edff19` + horizon-mixins
+`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`, launcher 0.2.110, `package_format` 6,
+`content_api` "0.2". **Version 0.2.37** (gate: registry `main` head **0.2.33**, the open
+`submit/fluxnetworks-0.2.34` PR **#3451** titled `Update fluxnetworks 0.2.35`, and
+**0.2.36 queued for append to that PR** - so 0.2.37 was unused. By the end of the slice
+`main` headed **0.2.36** with no `submit/fluxnetworks-*` PR open, so 0.2.37 is the next
+Update). Class `content`, tier `machines`, licence MIT rank 0. No
+publishing in this slice.
+
+The scoped goal, verbatim from the previous tail `## Next slice`:
+
+> **The device menu on every device type** (the slice-52 coverage row "controller open refusal
+> - same code path, not isolated in game" and slice 50's "the menu on every device and the
+> controller"): the menu Part is attached to all five device types and the controller, but
+> every menu leg so far drives one herculean storage. Attach-only-to-storage is a real
+> regression the current legs cannot see. Fits `machines` (the same menu, no new surface).
+> In game: place a plug, a point, the controller, a basic and a gargantuan storage, interact
+> with each and assert `screen: container` with 37 slots; interact with a plain stone block
+> and assert `screen: playing` (the differential); a `SELFTEST=menu-every-device` inversion
+> flips one type's screen read.
+
+### Gate first (cites, before any edit)
+
+- `licence-gate.py fluxnetworks` -> `fluxnetworks: MIT  status=ported -> dispatchable`
+  (exit 0); `dispatch-gate.py fluxnetworks` -> `fluxnetworks: licence -> MIT: ok` and
+  `fluxnetworks: registry -> OURS on main (status=ported): publish an Update, never an Add`
+  (exit 0); `precheck-mod.py fluxnetworks` exit 3 (already ported - continuation).
+- Manifest re-measured at the gate: `version = "0.2.36"` at `7ec3f5b`, delivered package
+  **235,317 B**, sha256 `31f8ecfaabc609968670e3fe2b87e671ef0e2a56cd882c13a2548b9b51bc2a63`.
+- Registry via `gh` before acting: `mods/fluxnetworks.toml` on `main` heads **0.2.33**;
+  `gh pr list -R horizon-rust/horizon-mods --state open --search fluxnetworks` -> **#3451
+  `Update fluxnetworks 0.2.35` (OPEN)**. 0.2.36 was not on the PR at the gate (pending
+  append), so 0.2.37 is the next unused version. No PR was opened or touched.
+- Jar census re-derived (read-only `unzip -l`, no decompile) at
+  `../_shared/evidence/fluxnetworks/menueverydevice/jar-census.txt`: the jar carries
+  `FluxMenu.class`, `TileFluxDevice.class`, `FluxDeviceType.class`, the device block classes
+  and the `client/gui/**` screens; jar sha256 `29e511b2…d3a6`.
+- Upstream model (`SonarSonic/Flux-Networks` `1.21` @ `ea8b6e0`, analysis only):
+  `RegistryMenuTypes` binds one `fluxnetworks:flux_menu` for every device, and
+  `TileFluxDevice.onPlayerInteract` is the one menu-open path - a `FluxMenu` serves every
+  `TileFluxDevice`, the controller included.
+
+### What changed
+
+| File | Change |
+|---|---|
+| `src/runtime.rs` | `menu_device_kind(block)` - the device a block id answers the device menu as (the five devices and the controller), `None` for anything else - 1 test (`every_device_type_answers_the_device_menu`) |
+| `src/lib.rs` | `device_right_click` classifies the clicked block with `crate::runtime::menu_device_kind` (replaces the ad-hoc `device_kind(..).is_none() && id != CONTROLLER`) |
+| `tools/e2e.sh` | **ME** after MA6: a cleared row, then the plug, point, controller, basic and gargantuan storage each clicked (`screen: container`, 37 slots) and a plain stone block (`screen: playing`); a `SELFTEST=menu-every-device` inversion flips the controller's screen read; a `menu-every-device.png` frame; the PASS clause |
+| `horizon-mod.toml`, `Cargo.toml` | 0.2.36 -> **0.2.37** |
+
+### TDD red then green (hosted)
+
+| Run | Head | Result |
+|---|---|---|
+| **RED** 50945427951 | `744ab75` | ladder red exactly on the new test: `unit.log` `EXIT:101`, 7 `E0425 cannot find function menu_device_kind` errors (the test's calls); `fmt.log` `EXIT:0`; the e2e job skipped by the `needs: ladder` gate |
+| **GREEN** 50947923722 | `0eb898c` | ladder `EXIT:0`: fmt `EXIT:0`, clippy `EXIT:0` (0 warnings), unit **140 passed**, 0 failed; package x2 `BUILD_CMP=identical`; `CHECK_EXIT=0`, `FITS_EXIT=0` (`7ec3f5b made for`); default e2e **PASS + EXIT:0**; inverted generic `SELFTEST=1` **FAIL + EXIT:1** (`SELFTEST inverted-networkscap-first … (selftest, must fail)`); `SHOT_GATE=PASS frames=23` |
+| **FAMILY** 50962598634 | `0eb898c` | default e2e **PASS + EXIT:0**; inverted `SELFTEST=menu-every-device` **FAIL + EXIT:1** at `FAIL: SELFTEST inverted-menu-every-device: the controller opened its device menu, as it should (selftest: must fail)`; ladder success, package the same sha `97c53f9f…eb6`; `SHOT_GATE=PASS frames=23` |
+
+Route: the red and green runs are the push-triggered runs of `prepare` on GitHub-hosted
+`ubuntu-24.04` (`ROUTE_DECISION backend=github kind=full` at the probe, GH hosted 12 active
+jobs < 20). GitHub's queue backlog refused any *new* dispatch
+(`ROUTE_ADMISSION allowed=no reason=queue-backlog`, later `circuit-open: queue-stalled`);
+after the circuit cooldown, the owner's availability-first routing (ruling 2026-12-22) picked
+Sengi for the family run: `ROUTE_DECISION backend=sengi kind=full
+runner_label=sengi-basic-4-ubuntu-2404`, `ROUTE_ADMISSION backend=sengi allowed=yes
+reason=ready (active 7/8 queued 3/4 …)`.
+
+### In-game proof (run 50947923722, default leg, verbatim)
+
+```
+== ME: every device type and the controller open the device menu; stone opens none ==
+  block(0,100,-7) = fluxnetworks:flux_plug
+  plug: screen container, 37 slots (interact exit 0)
+  block(2,100,-7) = fluxnetworks:flux_point
+  point: screen container, 37 slots (interact exit 0)
+  block(4,100,-7) = fluxnetworks:flux_controller
+  controller: screen container, 37 slots (interact exit 0)
+  block(6,100,-7) = fluxnetworks:basic_flux_storage
+  basic: screen container, 37 slots (interact exit 0)
+  block(8,100,-7) = fluxnetworks:gargantuan_flux_storage
+  gargantuan: screen container, 37 slots (interact exit 0)
+  block(10,100,-7) = minecraft:stone
+  stone: screen playing, 0 slots (interact exit 0)
+MENU-EVERY-DEVICE: the plug, the point, the controller, a basic and a gargantuan storage each opened a 37-slot container menu, while a plain stone block opened none
+```
+
+The inverted leg, verbatim tail (run 50962598634):
+
+```
+  SELFTEST(menu-every-device): expecting the controller to have opened no menu (this must fail)
+FAIL: SELFTEST inverted-menu-every-device: the controller opened its device menu, as it should (selftest: must fail)
+EXIT:1
+```
+
+### Coverage
+
+| Family | State | Where |
+|---|---|---|
+| the device menu opens on a plug | **tested** | ME: `screen container`, 37 slots |
+| the device menu opens on a point | **tested** | ME: `screen container`, 37 slots |
+| the device menu opens on the controller | **tested** | ME: `screen container`, 37 slots (the frame) |
+| the device menu opens on a basic storage | **tested** | ME: `screen container`, 37 slots |
+| the device menu opens on a gargantuan storage | **tested** | ME: `screen container`, 37 slots |
+| a non-device block opens no menu (differential) | **tested** | ME: stone -> `screen playing` |
+| which ids answer the menu | **unit-tested** | `every_device_type_answers_the_device_menu` (140 tests) |
+| the named inversion is fail-capable | **tested** | family run 50962598634 `SELFTEST=menu-every-device`: FAIL + `EXIT:1` with the marker |
+| the GUI's tabs/buttons (wireless toggles, member/security pages, statistics) | **not ported** | client screens; the command surface stands in |
+| curios slots | `blocked(no-curio-surface)` | unchanged row |
+
+### Deviations
+
+1. **No per-type product difference was found.** The menu Part and the block container are
+   attached to every device type and the controller already; this slice makes that
+   attachment an explicit unit-tested rule and proves each type in game. The only product
+   change is the classification moving from the glue to `runtime.rs`.
+2. **The controller's cell drawing is not a pixel claim.** The frame shows the open Flux
+   Controller panel with its one cell and the Inventory grid; the cell's drawn stack is not
+   reliable client-side at this pin (slice 50 deviation 3), so the 37-slot readback is the
+   server's parsed answer.
+3. Slice 51-52 deviations carry unchanged (the blocked player in the in-game proof is the
+   host; a LAN guest's own menu open is not drivable at this pin).
+
+### Artefact cleanup
+
+Hosted only: no local build, export cache, `target/` tree or `Cargo.lock` was created by this
+session. The mirrored screenshot PNGs of both runs were deleted after the verdict + hashes
+were recorded; the delivered `.hmod` (0.2.37) and the evidence logs are kept. The gate-time
+0.2.36 bytes are preserved at `/tmp/opencode/publish-snapshots/fluxnetworks-0.2.36.hmod` (and
+in run 50927024630's hosted artifact); the registry reached 0.2.36 on `main` during the
+slice, so no append remains.
+
+### Changelog for 0.2.37
+
+> The device menu is now an explicit rule for every device type: the open path classifies
+> the clicked block as the plug, the point, the controller or one of the three storages, and
+> nothing else. Proven in game: the plug, the point, the controller, a basic and a gargantuan
+> storage each opened their 37-slot container menu, while a plain stone block opened none;
+> the `SELFTEST=menu-every-device` inversion fails `EXIT:1` as required. Package 235804 B,
+> sha256 97c53f9fb24a14598043dc15f73509cebe27e68ba69a60521a6c6aac4f528eb6, check and fits
+> (7ec3f5b) exit 0, verify-sdk-package green, 140 tests.
+
+Skills: superpowers/using-superpowers, writing-plans, test-driven-development, systematic-debugging, verification-before-completion; BeautifulRust/rust-best-practices
+
+Visual: screenshots read-open 46 frame(s) across runs 50947923722 (23) and 50962598634 (23, re-downloaded from the e2e-shots artifact and sha256-verified against its shots-manifest.txt), sha256 260006d7bd97c602ba033f4edaab4b436f7280c8115ad4051b137bb2d0568063 (menu-every-device, 50947923722), 233d8c7b169088843b0c79039b47b2341a5d10e738bfca6f48d3b906fbbca5d1 (menu-every-device, 50962598634), e9765943f89cefc3150d10220101301c2de183a8f90c29218b7f66f51e6fdc44 (menu-open-refused, 50962598634), 278373ee64f3c449987773be925dab8ee700ec56beff4040fbd4e385bbbc4843 (menu-open-access, 50962598634), ffff6b1adc6a9c30b6d5f9ddb01761ddede71c2f0abeb197f1c94bb7f888144a (menu-surface, 50962598634), 646102f2a19e38fb5c37282a185765a9eec4737f963492767754cfbf6f3b2444 (menu-surface), 0faccbd2718c9123ddd712f2d0d984ed7cf69aad091fe0d25c133cd18dac82ea (menu-open-refused), 8e7922b7a98dc76b31c994e271286eb0b84c278ea4f9ef717bed1c3f0882a50f (menu-open-access), 9d65a02d5964fc8d2abc4a780585ed729f82fe2c5725aae92a49f6998f2dcb9d (menu-access), verdict recorded (both menu-every-device frames show the open Flux Controller panel with its one cell and the Inventory grid, matching the parsed controller container read; menu-surface/menu-open-access show the Herculean Flux Storage panel; menu-open-refused shows the storage in world with NO panel and the exact access-denied line as the chat's last line; menu-access is the same panel with an empty drawn cell - the client cell drawing is unreliable at this pin, so no pixel claim about cell contents), PNGs deleted
+
+CI: backend=sengi (ROUTE_DECISION backend=sengi kind=full runner_label=sengi-basic-4-ubuntu-2404); first tried github -> failed: ROUTE_ADMISSION refused for the family dispatch, queue-backlog then circuit-open queue-stalled (run 50945709917 queued 1808s); fallback sengi
+
+Package: `fluxnetworks.hmod`, **235,804 B**, sha256
+`97c53f9fb24a14598043dc15f73509cebe27e68ba69a60521a6c6aac4f528eb6`.
+
+## Next slice
+
+**The menu cell rides a device break**: the cell is held by the block entity and the device's drop carries the saved compound as `minecraft:block_entity_data` (proved for energy/config/owner), so a stack put in the menu cell should survive a break and a placement. Fits `machines` (the same menu and block entity, no new surface). In game: place a device, put 16 flux dust in its menu cell, survival-break it, place the drop back and reopen the menu - `ctl container` reads the same 16 - while an emptied cell reads empty; a `SELFTEST=menu-cell-carry` inversion flips the reopened read.
+
+## Slice 54 - top-up re-gate at 7ec3f5b: the device-menu surface re-verified (evidence-only, still 0.2.37)
+
+**Pin:** Horizon `7ec3f5b46c2cd06bff377e8080bffef3e7edff19` + horizon-mixins
+`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`, launcher 0.2.110, `package_format` 6,
+`content_api` "0.2". **Version unchanged: 0.2.37** (235,804 B, sha256
+`97c53f9fb24a14598043dc15f73509cebe27e68ba69a60521a6c6aac4f528eb6`), re-measured at the gate
+and at close. Class `content`, tier `machines`, licence MIT rank 0, unchanged.
+
+This is a re-gate of the slice-53 dispatch (the device menu on every device type), not a new
+family: the brief's pin-gated re-verification rule says the gate evidence with exact symbol
+greps is the deliverable when no product byte changes. No source, content, manifest or harness
+edit was made, so the delivered package, its version and the slice-53 coverage rows stand.
+
+### Gate first (2026-12-22, before any check)
+
+- `python3 var/autopilot/licence-gate.py fluxnetworks` -> `fluxnetworks: MIT  status=ported -> dispatchable` (exit 0).
+- `python3 var/autopilot/dispatch-gate.py fluxnetworks` -> `fluxnetworks: licence -> MIT: ok` and
+  `fluxnetworks: registry -> OURS on main (status=ported): publish an Update, never an Add` (exit 0).
+- `python3 ports/tools/precheck-mod.py fluxnetworks` -> already ported, port directory exists, already
+  in the registry (continuation, not a new dispatch).
+- Manifest/package re-measured: `version = "0.2.37"`, `fluxnetworks.hmod` **235,804 B**, sha256
+  `97c53f9f…eb6`.
+- Registry via `gh`: `mods/fluxnetworks.toml` on `main` heads **0.2.37** (`kind = "native-mod"`, owners
+  `AdLf0208`); `gh pr list -R horizon-rust/horizon-mods --state open --search fluxnetworks` -> `[]`
+  (no open `submit/fluxnetworks-*` PR). 0.2.38 would be the next version if a future slice changed
+  product bytes; nothing is published or opened from this slice.
+
+### Pin surface re-checked at 7ec3f5b
+
+Evidence: `ports/_shared/evidence/fluxnetworks/regate-7ec3f5b/pin-surface.txt` (exact greps of
+`ports/_shared/sdk/7ec3f5b/api-source/crates` and `surface.json`). Every SDK symbol the device menu
+binds to is present at the campaign pin:
+
+| Symbol | api-source hit (file:line) | `surface.json` |
+|---|---|---|
+| `MenuPart` (the Part trait) | `horizon-mod-vocab/generated/mod_api_generated.rs:11379` | 24 |
+| `MenuSlotRulesEvent` | `horizon-mod-vocab/generated/mod_api_generated.rs:13070` | 18 |
+| `MenuSlotPickupEvent` | `horizon-mod-vocab/generated/mod_api_generated.rs:18768` | 16 |
+| `MenuSlotContext` | `horizon-mod-vocab/src/item/menu.rs:262` | 28 |
+| `MenuContainer` | `horizon-mod-vocab/src/item/menu.rs:244` | 28 |
+| `MenusRegistrar::menu_part` | `horizon-mod-vocab/src/parts/menus.rs:35` | 4 |
+| `Registrar::block_container` | `horizon-mod-api/generated/wire_guest_generated.rs:2060` | 5 |
+| `Player::open_menu` | `horizon-mod-api/generated/wire_guest_generated.rs:641`; `horizon-mod-vocab/src/host/menus.rs:20` | 21 |
+
+No symbol is missing, so the re-gate closes as verified, not `blocked(<symbol>)`. The harness was
+inspected before any edit, as the brief requires: `tools/e2e.sh` launches `--offscreen` (line 153),
+defines `SHOT_DIR` and captures `ctl screenshot` frames (the ME frame at line 4776), so the
+no-frames reason below is "no new in-game leg ran", not a missing capture call.
+
+### Standing evidence adopted (no new hosted run)
+
+`ports/_shared/evidence/fluxnetworks/regate-7ec3f5b/standing-runs.txt` (mechanically extracted
+from the mirrored run directories); both runs built the delivered bytes:
+
+| Run | Backend | Ladder | In-game | Counterfactual |
+|---|---|---|---|---|
+| 50947923722 | GitHub-hosted `ubuntu-24.04` | `JOBS ladder=success e2e=success`; 140 passed, 0 failed; package x2 identical; CHECK/FITS EXIT:0 | default e2e `PASS` + `EXIT:0`, `SHOT_GATE=PASS frames=23` | generic `SELFTEST=1` `FAIL` + `EXIT:1` |
+| 50962598634 | Sengi `sengi-basic-4-ubuntu-2404` | `JOBS ladder=success e2e=success`; package the same sha | default e2e `PASS` + `EXIT:0`, `SHOT_GATE=PASS frames=23` | `SELFTEST=menu-every-device` `FAIL` + `EXIT:1` (`FAIL: SELFTEST inverted-menu-every-device: the controller opened its device menu, as it should`); ME leg: plug/point/controller/basic/gargantuan `screen container` 37 slots, stone `screen playing` |
+
+No new hosted run was dispatched: the pin and the bytes are unchanged since those two runs, and
+re-running identical bytes would only re-spend the same verdict (slice 23 precedent). The
+delivered `.hmod` is the run-mirrored artifact (`PACKAGE_DEPLOYED … size=235804
+sha256=97c53f9f…`), so the surface re-check and the standing in-game proof describe the same
+package.
+
+### Coverage (device-menu rows, re-gated)
+
+| Family | State | Where |
+|---|---|---|
+| which ids answer the device menu | **unit-tested** | `every_device_type_answers_the_device_menu` (140 tests, standing run) |
+| the menu opens on plug, point, controller, basic and gargantuan storage | **tested** | ME leg, run 50962598634: each `screen container`, 37 slots |
+| a non-device block opens no menu (differential) | **tested** | ME leg: stone -> `screen playing`, 0 slots |
+| the named inversion is fail-capable | **tested** | `SELFTEST=menu-every-device`: `FAIL` + `EXIT:1` with the marker |
+| the SDK surface the menu binds to at 7ec3f5b | **re-verified** | pin-surface.txt: eight symbols present |
+| the GUI's tabs/buttons (wireless toggles, member/security pages, statistics) | **not ported** | client screens; the command surface stands in |
+| curios slots | `blocked(no-curio-surface)` | unchanged row |
+
+### Deviations
+
+1. **Evidence-only re-gate.** No product byte changed (package sha re-measured identical), so no
+   bump, no rebuild and no publishing; the section and its gate evidence are the deliverable.
+   `notes.md` is not packed, so the delivered bytes are unchanged by this record.
+2. **No new run.** The two standing runs already prove the exact bytes at the exact pin; a fresh
+   dispatch of identical bytes would duplicate evidence, not add it.
+
+Skills: superpowers/using-superpowers, writing-plans, verification-before-completion; BeautifulRust/rust-best-practices
+
+Visual: headless (evidence-only re-gate: no new in-game leg ran at 7ec3f5b; the slice-53 screenshot frames remain recorded in the standing evidence with their sha256 verdicts, PNGs already deleted), no frames, no visual claim
+
+CI: backend=sengi (ROUTE_DECISION backend=sengi kind=full runner_label=sengi-basic-4-ubuntu-2404); first tried github -> failed: ROUTE_ADMISSION refused for the family dispatch, queue-backlog then circuit-open queue-stalled (run 50945709917 queued 1808s); fallback sengi (adopted standing record; no new dispatch in this re-gate)
+
+Package: `fluxnetworks.hmod`, **235,804 B**, sha256
+`97c53f9fb24a14598043dc15f73509cebe27e68ba69a60521a6c6aac4f528eb6`
+(unchanged 0.2.37; re-gate, nothing to publish).
+
+## Next slice
+
+**The menu cell rides a device break**: the cell is held by the block entity and the device's drop carries the saved compound as `minecraft:block_entity_data` (proved for energy/config/owner), so a stack put in the menu cell should survive a break and a placement. Fits `machines` (the same menu and block entity, no new surface). In game: place a device, put 16 flux dust in its menu cell, survival-break it, place the drop back and reopen the menu - `ctl container` reads the same 16 - while an emptied cell reads empty; a `SELFTEST=menu-cell-carry` inversion flips the reopened read.
+
+## Slice 55 - the menu cell rides a device break (0.2.38)
+
+**Pin:** Horizon `7ec3f5b46c2cd06bff377e8080bffef3e7edff19` + horizon-mixins
+`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`, launcher 0.2.110, `package_format` 6,
+`content_api` "0.2". **Version 0.2.38** (gate: registry `main` head **0.2.37**, no open
+`submit/fluxnetworks-*` PR, so 0.2.38 was unused). Class `content`, tier `machines`,
+licence MIT rank 0. No publishing in this slice.
+
+The scoped goal, verbatim from the previous tail `## Next slice`:
+
+> **The menu cell rides a device break**: the cell is held by the block entity and the device's
+> drop carries the saved compound as `minecraft:block_entity_data` (proved for energy/config/owner),
+> so a stack put in the menu cell should survive a break and a placement. Fits `machines` (the same
+> menu and block entity, no new surface). In game: place a device, put 16 flux dust in its menu cell,
+> survival-break it, place the drop back and reopen the menu - `ctl container` reads the same 16 -
+> while an emptied cell reads empty; a `SELFTEST=menu-cell-carry` inversion flips the reopened read.
+
+### Gate first (cites, before any edit)
+
+- `licence-gate.py fluxnetworks` -> `fluxnetworks: MIT  status=ported -> dispatchable` (exit 0);
+  `dispatch-gate.py fluxnetworks` -> `fluxnetworks: licence -> MIT: ok` and
+  `fluxnetworks: registry -> OURS on main (status=ported): publish an Update, never an Add`
+  (exit 0); `precheck-mod.py fluxnetworks` exit 3 (already ported - continuation).
+- Manifest at the gate: `version = "0.2.37"` at `7ec3f5b`, delivered package **235,804 B**,
+  sha256 `97c53f9fb24a14598043dc15f73509cebe27e68ba69a60521a6c6aac4f528eb6`.
+- Registry via `gh`: `mods/fluxnetworks.toml` on `main` heads **0.2.37**; `gh pr list --state open
+  --search fluxnetworks` -> `[]`. No PR was opened or touched.
+- Jar census: the 8.0.0 jar's `FluxMenu`/`TileFluxDevice` and its block container are the menu this
+  slice carries; jar sha256 `29e511b2…d3a6` (FINDINGS.md).
+- Upstream model (`SonarSonic/Flux-Networks` `1.21` @ `ea8b6e0`, analysis only): the menu's item
+  cell is a slot of the device's block container, so the block entity saves it in `Items` exactly
+  as it saves `energy`/`network_id`; `Containers.dropContents` scatters a broken block's container
+  beside its item unless the block opts out.
+
+### What changed
+
+| File | Change |
+|---|---|
+| `src/runtime.rs` | `carried_cell_slots(saved, menu_slots)` - the menu's own saved slots, sorted, once each (the game reads a saved `Items` list into slots, a later entry for a slot winning) - 1 test (`a_menu_cell_rides_only_from_the_menus_own_slots`) |
+| `src/lib.rs` | `saved_cell`/`with_cell`, the `block_drops` branch that copies the menu's saved `Items` into the same `minecraft:block_entity_data` payload the settings ride, and `block_container_keeps_contents` for the five devices and the controller (stops `dropContents` duplicating the cell beside the device item) - 1 glue test (`a_broken_device_carries_its_menu_cell`) |
+| `tools/e2e.sh` | MC1 (16 flux dust in a storage's cell, survival break, place the drop, reopen: the same 16) and MC2 (an emptied cell comes back empty) after ME; the `SELFTEST=menu-cell-carry` inversion flips MC1's reopened read; `menu-cell-carry.png` frame |
+| `horizon-mod.toml`, `Cargo.toml` | 0.2.37 -> **0.2.38** |
+| `README.md` | the menu bullet records that a stack in the cell survives breaking the device |
+
+### TDD red then green (hosted)
+
+| Run | Head | Result |
+|---|---|---|
+| formatting red **51023386657** | `09e5c21` | `fmt.log` `EXIT:1` (rustfmt diffs in the new `lib.rs` test code only); ladder failure, e2e skipped by the `needs: ladder` gate |
+| **RED 51026704946** | `58b50f9` | `unit.log` `EXIT:101`: `E0425 cannot find function` for `carried_cell_slots`, `saved_cell` and `with_cell` (exactly the new tests' calls); e2e skipped by `needs: ladder` |
+| **GREEN 51029161859** | `ade9e6e` | ladder `EXIT:0`: fmt `EXIT:0`, clippy `EXIT:0` (0 warnings), unit **142 passed**, 0 failed; package x2 `BUILD_CMP=identical`; `CHECK_EXIT=0`, `FITS_EXIT=0` (`7ec3f5b made for`); default e2e **PASS + EXIT:0**; generic `SELFTEST=1` **FAIL + EXIT:1** (`SELFTEST inverted-networkscap-first … (selftest, must fail)`); `SHOT_GATE=PASS frames=24` |
+| **FAMILY 51039228148** | `ade9e6e` | default e2e **PASS + EXIT:0**; inverted `SELFTEST=menu-cell-carry` **FAIL + EXIT:1** at `FAIL: SELFTEST inverted-menu-cell-carry: the reopened menu still read the carried 16 flux dust, as it should (selftest: must fail)`; ladder success, package the same sha `15213bbc…a84`; `SHOT_GATE=PASS frames=24` |
+
+Route: the GREEN run is the push-triggered run on GitHub-hosted `ubuntu-24.04`
+(`ROUTE_DECISION backend=github kind=full run=51029161859 runner_label=ubuntu-24.04`;
+`ROUTE_RATIONALE=GH queued: no eligible provider (github at capacity (active 22/20); sengi at
+capacity (active 11/8; queued 1); groundbox unavailable (quota-exhausted); circle unavailable
+(token invalid/suspended); cloudflare ineligible (platform boundary)`, so GitHub's queue took it).
+The FAMILY run was a direct `gh workflow run` dispatch (`test-pipeline menu-cell-carry
+ubuntu-24.04`) on the same branch; `watch-status.txt` records `backend=github
+runner=ubuntu-24.04`.
+
+### In-game proof (run 51029161859, default leg, verbatim)
+
+```
+== MC1: a menu cell rides a survival break and placement ==
+  block(14,100,-7) = fluxnetworks:herculean_flux_storage
+  cell before the break: fluxnetworks:flux_dust x16
+  cell after the break and place: fluxnetworks:flux_dust x16
+== MC2: an emptied cell comes back empty ==
+  cell before the second break: empty
+  cell after the second break and place: empty
+MENU-CELL-CARRY: the 16 flux dust in a device's menu cell survived a survival break and placement (the reopened menu read the same 16), and an emptied cell came back empty
+```
+
+The run ends `PASS: … a device menu's item cell rode a survival break and placement (the reopened
+menu read the same 16 flux dust, and an emptied cell came back empty)` + `EXIT:0` (full line in
+`e2e-human.log`). The family run repeats MC1/MC2 green at the same head
+(`cell before the break: fluxnetworks:flux_dust x16` / `cell after the break and place:
+fluxnetworks:flux_dust x16`).
+
+The inverted leg, verbatim tail (run 51039228148):
+
+```
+  SELFTEST(menu-cell-carry): expecting the reopened cell to be empty (this must fail)
+FAIL: SELFTEST inverted-menu-cell-carry: the reopened menu still read the carried 16 flux dust, as it should (selftest: must fail)
+EXIT:1
+```
+
+### Coverage
+
+| Family | State | Where |
+|---|---|---|
+| a menu cell survives a survival break and placement | **tested** | MC1: cell before/after both `fluxnetworks:flux_dust x16`; frame `menu-cell-carry.png` shows the reopened panel with the 16 dust |
+| an emptied cell comes back empty | **tested** | MC2: empty before and after |
+| only the menu's own saved slots ride | **unit-tested** | `a_menu_cell_rides_only_from_the_menus_own_slots` (sorted, once each, outside slots dropped) |
+| the drop carries the cell in the settings' `block_entity_data` payload | **tested** | MC1 + glue test `a_broken_device_carries_its_menu_cell` |
+| the named inversion is fail-capable | **tested** | family run 51039228148 `SELFTEST=menu-cell-carry`: FAIL + `EXIT:1` with the marker |
+| the controller's menu cell | shares the same `block_drops` path and one-cell container (unit/glue); not separately broken in game (MC drives a herculean storage) | - |
+| the GUI's tabs/buttons (wireless toggles, member/security pages, statistics) | **not ported** | client screens; the command surface stands in |
+| curios slots | `blocked(no-curio-surface)` | unchanged row |
+
+### Deviations
+
+1. **The cell rides the documented `block_entity_data` route.** The same payload carries the settings
+   (slice 4/5) and now the menu's saved stacks; `block_container_keeps_contents` is what stops the
+   engine's `dropContents` from scattering a second copy beside the device item.
+2. **The saved-slot read follows the game's own `Items` loader**: a missing `Slot` reads as 0 and a
+   later entry for a slot wins; the pure rule then keeps only the menu's slots.
+3. **No pixel claim on the drawn cell stack.** The frame corroborates the open panel and the 16 dust it draws; the client cell drawing is unreliable at this pin (slice 50 deviation 3), so the 37-slot readback is the server's parsed answer.
+4. The controller's cell shares the path but was not separately broken in game.
+
+### Artefact cleanup
+
+Hosted only: no local build, export cache, `target/` tree or `Cargo.lock` was created by this
+record. The mirrored screenshot PNGs of both runs (48) were deleted after their verdicts + sha256
+hashes were recorded in `../_shared/evidence/fluxnetworks/shots-<run>/verdict.txt`; the delivered
+`.hmod` (0.2.38) and the mirrored logs are kept. The 0.2.37 record and changelog
+(`var/autopilot/changelog-fluxnetworks-0.2.37.txt`, the Cloudflare release-validation dir) are
+untouched.
+
+### Changelog for 0.2.38
+
+> A device menu's item cell now survives a survival break and placement: the block's saved menu
+> items ride the same block-entity-data payload as its settings on the drop, the engine no longer
+> scatters the cell beside the device item, and a placed successor reopens with the same stack;
+> an emptied cell comes back empty. The `SELFTEST=menu-cell-carry` inversion fails `EXIT:1` as
+> required. Package 238124 B, sha256
+> 15213bbcf1509a687cc54a9e6700d6c3302210ee19df5c48089c347b9ed45a84, check and fits (7ec3f5b)
+> exit 0, verify-sdk-package green, 142 tests.
+
+Skills: superpowers/using-superpowers, verification-before-completion; BeautifulRust/none (finish-record slice: the Rust change was implemented and hosted-verified before this record; this session changed no product code)
+
+Visual: screenshots read-open 48 frame(s) across runs 51029161859 (24) and 51039228148 (24, mirrored from the e2e-shots artifact and sha256-verified against its shots-manifest.txt), sha256 a2f3fe172d9adef330dfc7b9c8c89f01822b9f72c0e53e3b41f9253630642e23 (menu-cell-carry, 51029161859), e3144e168efbbdc086875c921ea62cdda4655501ff32c25da9bd6665388616b8 (menu-cell-carry, 51039228148), 6358e83332203dedbb744ee7f482dc332e9e52bc5d6cd3edddd63bbb663709c0 (menu-every-device, 51029161859), a6de4c02425768ff26e9eb6dda1846e692f71288c5850b7329cc17fb39c8e4f3 (menu-every-device, 51039228148), verdict recorded (both menu-cell-carry frames show the Herculean Flux Storage panel open with Flux Dust x16 in the cell after the break and place, matching the parsed MC1 read; menu-every-device shows the open Flux Controller panel; menu-open-refused shows no panel and the exact access-denied line; the drawn cell stack is not reliable client-side at this pin, so no pixel claim about contents beyond what the frames show; per-frame verdicts in ../_shared/evidence/fluxnetworks/shots-<run>/verdict.txt), PNGs deleted
+
+CI: backend=github (ROUTE_DECISION backend=github kind=full run=51029161859 runner_label=ubuntu-24.04; family run 51039228148 dispatched on the same branch, watch-status backend=github runner=ubuntu-24.04); single backend: no other backend tried
+
+Package: `fluxnetworks.hmod`, **238,124 B**, sha256
+`15213bbcf1509a687cc54a9e6700d6c3302210ee19df5c48089c347b9ed45a84`.
+
+## Next slice
+
+**The device's comparator signal**: the readout already prints upstream's `EnergyType.FE.getStorage`
+strength (`comparator_strength`), but no device block answers a comparator - `has_analog_output` /
+`analog_output` are stamped at this pin and unused here, so a comparator beside a full storage reads
+0. Fits `machines` (the same block entity and buffer, no new surface). In game: place a basic
+storage beside a comparator feeding a redstone lamp, `/fluxnetworks energy` 0 / 1000000 / 2000000 and
+assert the parsed lamp/redstone signal 0 / 8 / 15 (the readout's comparator column equal), a vanilla
+chest differential, and a `SELFTEST=comparator` inversion flips the half-full read.
+
+## Slice 56 — the device's comparator signal (0.2.40)
+
+**Pin:** Horizon `ee172b7b26ebc080a62d0914363e5e3c4de68c84` + horizon-mixins
+`4b21053b491513f3991272cca1898e39889de06c`, launcher 0.2.123, game **26.4.1**,
+`package_format` 6, `content_api` "0.2". **Version 0.2.40** (gate: registry `main`
+head **0.2.38**; no open `submit/fluxnetworks-*` PR; 0.2.39 was the prior in-flight
+slice at c666da0, so the re-cut moved 0.2.39 -> 0.2.40). Class `content`, tier
+`machines`, licence MIT rank 0. No publishing in this slice.
+
+The scoped goal, verbatim from the previous tail `## Next slice`:
+
+> **The device's comparator signal**: the readout already prints upstream's `EnergyType.FE.getStorage`
+> strength (`comparator_strength`), but no device block answers a comparator - `has_analog_output` /
+> `analog_output` are stamped at this pin and unused here, so a comparator beside a full storage reads
+> 0. Fits `machines` (the same block entity and buffer, no new surface). In game: place a basic
+> storage beside a comparator feeding a redstone lamp, `/fluxnetworks energy` 0 / 1000000 / 2000000 and
+> assert the parsed lamp/redstone signal 0 / 8 / 15 (the readout's comparator column equal), a vanilla
+> chest differential, and a `SELFTEST=comparator` inversion flips the half-full read.
+
+### Gate first (cites, before any edit)
+
+- `python3 var/autopilot/licence-gate.py fluxnetworks` -> `fluxnetworks: MIT  status=ported -> dispatchable` (exit 0);
+  `python3 var/autopilot/dispatch-gate.py fluxnetworks` -> `fluxnetworks: licence -> MIT: ok` and
+  `fluxnetworks: registry -> OURS on main (status=ported): publish an Update, never an Add` (exit 0);
+  `python3 ports/tools/precheck-mod.py fluxnetworks` exit 3 (already ported - continuation).
+- Manifest at the gate: `version = "0.2.39"` at `c666da0`; re-cut with
+  `ports/tools/repin-port.sh fluxnetworks --bump patch --apply` to **0.2.40**, game 26.4.1,
+  horizon `ee172b7…`, mixins `4b21053b…`, `.horizon/sdk` staged from `ports/_shared/sdk/ee172b7/`.
+- Registry via `gh`: `mods/fluxnetworks.toml` on `main` heads **0.2.38**; `gh pr list -R
+  horizon-rust/horizon-mods --state open --search fluxnetworks` -> `[]`. No PR was opened or touched.
+- SDK surface at `ee172b7`: `has_analog_output` / `analog_output` are stamped hooks
+  (`horizon-mod-vocab/src/hooks/{has_analog_output,analog_output}.rs`; `BlockPart` methods at
+  `generated/mod_api_generated.rs:11898-11919`; `surface.json` `/hooks[10]`, `/hooks[349]`).
+- Upstream model (`SonarSonic/Flux-Networks` `1.21` @ `ea8b6e0`, analysis only): the devices are
+  `TileFluxDevice` energy buffers; `EnergyType.FE.getStorage` is the 0..15 comparator strength the
+  readout already prints. This slice exposes that strength through `has_analog_output`/`analog_output`.
+
+### What changed
+
+| File | Change |
+|---|---|
+| `src/runtime.rs` | `comparator_strength` (already the readout's column), `comparator_announce(previous, strength)` - announce only a changed strength - tests `the_comparator_strength_follows_the_fill`, `a_comparator_is_announced_only_when_its_strength_changes` |
+| `src/lib.rs` | `COMPARATOR` table + `remember_comparator`/`comparator_signal`/`prune_comparators`, `reconcile_comparators` at the end of `level_tick_post` (announces a changed member strength with `level.update_neighbors(..., NeighbourUpdate::OutputSignal)`), `DevicePart::has_analog_output`/`analog_output` for the five devices, `ControllerPart::has_analog_output`/`analog_output` for the controller, `world_lifecycle` prunes the table; glue test `a_comparator_announces_only_a_changed_device_strength`. 26.4.1 API migration: `Screen.slots` `Option<[f32; 2]>` (no `ScreenSlot`), `facing` removed from `ModEnergyBuffer`/`ModContainer`, `block_entity_capability_offer` (the offer-style registrar), `neighbor_changed` takes `LevelTicksHost` |
+| `tools/e2e.sh` | CTL/RES pin to `ee172b7` / `26.4.1`; **CMP1** (basic storage at 24,100,-10, comparator at 25,100,-10 facing west, wire at 26,100,-10, lamp at 27,100,-10: 0 / 1000000 / 2000000 FE -> wire 0 / 8 / 15, lamp off/on/on, readout comparator equal) and **CMP2** (vanilla chest differential: empty 0, one diamond 1), the `SELFTEST=comparator` inversion flips the half-full read; `comparator.png` frame; `wireless_set` bounded reply poll for IB1/IB2 (a fixed 10-tick wait raced after a config reload) |
+| `horizon-mod.toml`, `Cargo.toml` | 0.2.39 -> **0.2.40**; manifest description names the comparator signal |
+| `README.md` | comparator bullet |
+
+### TDD red then green (hosted)
+
+| Run | Head | Result |
+|---|---|---|
+| earlier red (c666da0) 51436665274 | `ec842a5` | `unit.log` `EXIT:101`: `E0425 cannot find function comparator_announce / remember_comparator / ...` (the new tests' calls); e2e skipped by `needs: ladder` |
+| earlier clippy red 51446681778 | `130c241` | unit 144 passed, clippy `type_complexity` `EXIT:101`; e2e skipped |
+| earlier e2e reds 51450252557 / 51610209879 / 51617554101 | `9001719` / `9c224fd` / `c5018b6` | ladder green; e2e failed at the stale waterlog-break expectation (c666da0/ee172b7) and the IB1 fixed-wait chat race |
+| **RED (ee172b7 API)** 51606815505 | `e98b46e` | `unit.log` `EXIT:101`: 8 errors - `E0432 ScreenSlot`, `E0053 neighbor_changed` host, `E0560 facing` on `ModEnergyBuffer` x2 / `ModContainer`, `E0593 block_entity_capability` closure arity x3 |
+| **RED (rustfmt)** 51609642055 | `2803d30` | `fmt.log` `EXIT:1` (import wrap in `src/lib.rs`), ladder failure, e2e skipped |
+| **GREEN** 51622456751 | `770c91c` | ladder `EXIT:0`: fmt `EXIT:0`, clippy `EXIT:0` (0 warnings), unit **144 passed**, 0 failed; package x2 `BUILD_CMP=identical` (241,591 B, sha256 `051965…`); `CHECK_EXIT=0`, `FITS_EXIT=0` (`ee172b7 made for`); default e2e **PASS + EXIT:0**; generic `SELFTEST=1` **FAIL + EXIT:1** (`FAIL: SELFTEST inverted-networkscap-first: the first join read network 901 under maximumPerPlayer=1, as it should (selftest, must fail)`); `SHOT_GATE=PASS frames=25` |
+| **FAMILY** 51627760935 | `770c91c` | ladder success; default e2e **PASS + EXIT:0**; inverted `SELFTEST=comparator` **FAIL + EXIT:1** at `FAIL: SELFTEST inverted-comparator: the half-full storage read 8, as it should (selftest: must fail)`; package the same sha `051965…`; `SHOT_GATE=PASS frames=25` |
+
+Route: GitHub-hosted `ubuntu-24.04` (`ROUTE_DECISION backend=github kind=full runner_label=ubuntu-24.04`).
+A first Sengi dispatch (`51603285689`) stalled in queue (`queued-stalled`, 904s) and was cancelled; every
+run above was a direct `workflow_dispatch` on `test/github-actions-fluxnetworks`.
+
+### In-game proof (run 51622456751, default leg, verbatim)
+
+```
+== CMP1: a storage's comparator signal follows its buffer ==
+  energy 0: wire power 0, lamp lit false, readout comparator 0
+  energy 1000000: wire power 8, lamp lit true, readout comparator 8
+  energy 2000000: wire power 15, lamp lit true, readout comparator 15
+== CMP2: the same rig reads a vanilla chest (the differential) ==
+  chest differential: empty 0, one diamond 1
+COMPARATOR: a basic storage's comparator read 0/8/15 on the wire at 0/1000000/2000000 FE with the readout's comparator column equal at every step (lamp off/on/on), and the same rig read a vanilla chest 0 empty and 1 with one diamond
+```
+
+The run ends `PASS: … a device's comparator signal followed its buffer (wire 0/8/15 at
+0/1000000/2000000 FE, the readout's comparator column equal at every step, and a vanilla chest
+differential read 0 empty and 1 with one diamond)` + `EXIT:0` (full line in `e2e-human.log`).
+
+The inverted leg, verbatim tail (run 51627760935):
+
+```
+  SELFTEST(comparator): expecting the half-full storage to read 0 (this must fail)
+FAIL: SELFTEST inverted-comparator: the half-full storage read 8, as it should (selftest: must fail)
+EXIT:1
+```
+
+### Coverage
+
+| Family | State | Where |
+|---|---|---|
+| a device answers a comparator with its buffer strength | **tested** | CMP1: wire 0 / 8 / 15 at 0 / 1000000 / 2000000 FE, lamp off/on/on, readout comparator equal at every step; frame `comparator.png` |
+| the strength is `EnergyType.FE.getStorage` | **unit-tested** | `the_comparator_strength_follows_the_fill`, `a_comparator_is_announced_only_when_its_strength_changes` (144 tests) |
+| a changed strength is announced, an unchanged one is not | **unit-tested** + in-game | glue test `a_comparator_announces_only_a_changed_device_strength`; CMP1 reads update after `/fluxnetworks energy` |
+| a vanilla chest reads 0 empty / 1 with one diamond (differential) | **tested** | CMP2 |
+| the named inversion is fail-capable | **tested** | family run 51627760935 `SELFTEST=comparator`: FAIL + `EXIT:1` with the marker |
+| the controller's demand buffer answers a comparator | unit/glue (same table/path) | not separately wired in game |
+| breaking a waterlogged plug leaves water | **pin-defect recorded** | measured `minecraft:lava` (see Deviations 1) |
+| the GUI's tabs/buttons (wireless toggles, member/security pages, statistics) | **not ported** | client screens; the command surface stands in |
+| curios slots | `blocked(no-curio-surface)` | unchanged row |
+
+### Deviations
+
+1. **Pin defect at ee172b7 (engine, not port data): breaking a waterlogged connector leaves
+   lava.** `horizon-client/src/mod_content/block_rules.rs:166-170` `water_fluid_ordinal()` returns the
+   `FluidKind::ALL` index 2 (`Water`), but 26.4's fluid registry id is 1 (`Empty` 0, `Water` 1,
+   `Lava` 2; `horizon-world/src/fluid.rs:169-198`), and `horizon-world/src/level/data.rs:744-746`
+   `exported_fluid` maps id 2 to `Lava`. The port data correctly declares `waterlogged` and the wet
+   placement still reads `waterlogged=true`; the e2e asserts the measured `minecraft:lava` and cites
+   the defect. Worth an upstream report; not a port defect.
+2. **26.4.1 SDK migration is part of this slice.** The re-cut from c666da0 to ee172b7 broke 8 compile
+   errors (the `ScreenSlot` removal, `facing` removals, `neighbor_changed` host, capability closure
+   arity); the minimal fixes are in `src/lib.rs` and the ladder is green at ee172b7. The `c666da0`
+   `waterlog` break expectation was stale for the new engine.
+3. **IB1/IB2 wireless reply poll.** At 26.4.1 the chat reply to `/fluxnetworks wireless` after a
+   mid-run config reload can arrive later than the old fixed 10-tick wait; `wireless_set` now polls
+   the exact reply (bounded 3x10 waits). No product change.
+4. **No pixel claim beyond the frames.** `comparator.png` shows the storage and the comparator 8/15
+   chat readouts; the wire/lamp are off-camera, so the parsed wire/lamp reads remain the evidence.
+5. The controller's comparator answer shares the same table/path and is unit-tested, not separately
+   wired in game.
+
+### Artefact cleanup
+
+Hosted only: no local build, export cache, `target/` tree or `Cargo.lock` was created by this
+record. The green run's 25 PNGs and the family run's 25 PNGs were read-open/verified and deleted
+after their verdicts + sha256 manifests (`shots-51622456751/verdict.txt`, `shots-51627760935/verdict.txt`);
+the delivered `.hmod` (0.2.40) and the mirrored logs are kept.
+
+### Changelog for 0.2.40
+
+> Flux devices now answer a comparator beside them with their buffer's fill strength (0 to 15,
+> the same value the `/fluxnetworks info` comparator column prints), announced only when the
+> strength changes. Proven in game: a basic storage read wire power 0 / 8 / 15 at 0 / 1,000,000 /
+> 2,000,000 FE with the lamp off/on/on and the readout comparator equal at every step, while the
+> same rig read a vanilla chest 0 empty and 1 with one diamond; the `SELFTEST=comparator` inversion
+> fails `EXIT:1` as required. Re-cut to Horizon ee172b7 / mixins 4b21053b / game 26.4.1 (SDK API
+> migration: `Screen.slots` without `ScreenSlot`, no `facing` on energy/container declarations,
+> `block_entity_capability_offer`, `neighbor_changed` on `LevelTicksHost`). Package 241,591 B,
+> sha256 05196517312bb0576fb80c76d75542835b2cf8ee8c664be6626578066411f99c, check and fits (ee172b7)
+> exit 0, verify-sdk-package green, 144 tests.
+
+Skills: superpowers/using-superpowers, writing-plans, test-driven-development, systematic-debugging, verification-before-completion; BeautifulRust/rust-best-practices
+
+Visual: screenshots read-open 25 frame(s) for green run 51622456751 (comparator, the six menu frames, thirteen arm frames, breakkeep-empty/restored, device-owner/join/carry), sha256 385cf01f311a82163d75251b3f76d6a8ad8f1b98c6d20e0a60d5e15d3bbc54ae (comparator), 1c78870cb10b5b89b5ce2e41585be02c7c478cfe2e8d788a55d733f1ad08b812 (menu-cell-carry), 8c745926dfa88df5caaf3a5e7ffaff6e23fd93de6203784f34e24c1f2188a958 (menu-every-device), 03db0263bec1165dfeaa8f4da3965d2ac64e300f4007bddf79ee2e1a8f5d556f (menu-surface), 1310d7d5164744dcf44f7179d9c052cd17f6f8bce4a9f07bdd6cb0428115ec11 (menu-open-access), 70609c90fc612d445351ec679ff8a0061b38427f7ed70d7c67690fa89acd97d6 (menu-access), dfe1be73aa72e685821d10f9d9fecf6f14dbffce1bfe3da9755c852290468382 (menu-open-refused), 2fa87b9a721272d3232b316307d2502c7523e4be1a4065bd498e80e2cb566a82 (breakkeep-restored), 4248719ec743547f8ef12fe36861e167c22bb45608f3ebaa7ddd5704c2383947 (breakkeep-empty), the thirteen arm and three device-owner hashes in shots-51622456751/shots-manifest.txt, verdict recorded (comparator shows the storage at 24,100,-10 with chat comparator 8/15 matching CMP1; menu-cell-carry shows the Herculean panel with the 16 flux dust cell; menu panels open, refused shows no panel with access-denied; arm frames show the connector extension in true vs false), PNGs deleted; the family run 51627760935's identical 25 frames deleted with their verdict
+
+CI: backend=github (ROUTE_DECISION backend=github kind=full runner_label=ubuntu-24.04); first tried circle -> failed: queue-stalled run 51603285689 queued 904s (cancelled) and fell back to github
+
+Package: `fluxnetworks.hmod`, **241,591 B**, sha256
+`05196517312bb0576fb80c76d75542835b2cf8ee8c664be6626578066411f99c`.
+
+## Next slice
+
+**The device's comparator signal on the other devices**: CMP1 drives a basic storage; the plug,
+point, controller and the herculean/gargantuan storages share the same `analog_output` table/path,
+so a comparator beside each should read its buffer strength too. Fits `machines` (the same block
+entity and buffer, no new surface). In game: place a comparator + redstone wire + lamp beside a
+joined plug, a point, the controller and the herculean storage, `/fluxnetworks energy` a known
+half-fill and assert the parsed wire power equals the readout's comparator column for each (0 at
+empty, 15 at full), a stone differential reads 0, and a `SELFTEST=comparator-devices` inversion
+flips the plug's half-full read.
