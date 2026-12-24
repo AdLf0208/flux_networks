@@ -71,8 +71,8 @@ env:
   SELFTEST_NAME: "${{ github.event.inputs.selftest_name || '1' }}"
   CONFIGURED: "${{ github.event.inputs.configured || '0' }}"
   BUILD_PACKAGE_IF_MISSING: "false" # ADAPT: "true" only if tools/e2e.sh hard-requires a root <mod>.hmod (botanypots lesson: published repos carry none)
-  LAUNCHER_VERSION: "0.2.114"
-  LAUNCHER_TARBALL_SHA: a3881cb00cbfeca1e2b7723d8f7b9993589496085510432ebe0bc404a759e5fc
+  LAUNCHER_VERSION: "0.2.123"
+  LAUNCHER_TARBALL_SHA: abbc53360ae94e3e9613c42af239c6dc657cf36d911cc475313a5f3e1f10f1e5
   # Pin-built launcher fallback: built ON THE RUNNER from Horizon source
   # at the manifest pin and cached by pin+commit (see the e2e job). The
   # former downloaded-asset fallback was REMOVED (2026-12-15): a binary
@@ -468,7 +468,7 @@ jobs:
           exit $code
       - name: Assert prepared marker
         run: |
-          RES_DIR="$E2E_DATA/horizon-launcher/versions/$NIGHTLY_TAG/.local/horizon-client/26.3"
+          RES_DIR="$E2E_DATA/horizon-launcher/versions/$NIGHTLY_TAG/.local/horizon-client/26.4.1"
           test -f "$RES_DIR/horizon-resources.json" && echo "prepared: $RES_DIR" || { echo "::error::no horizon-resources.json under $RES_DIR"; exit 1; }
           echo "RES_DIR=$RES_DIR" >> "$GITHUB_ENV"
       - name: Instance e2e on the pin Nightly (ensure_instance + pin_instance equivalents)
