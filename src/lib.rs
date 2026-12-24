@@ -35,10 +35,10 @@ use mod_api::{
     EnergyHandler, Flow, FluidKey, GameMode, Hand, Hooks, Host, HostBlockStates, HostSide,
     HostTransaction, ITEM_ENERGY, Identifier, ItemComponentHandler, ItemKey, ItemPart, ItemPlace,
     ItemStack, LeftClickBlockEvent, LevelHost, LevelRef, LevelSide, LevelTickPostEvent,
-    LevelWriteHost, MenuContainer, MenuPart, MenuSlotRulesEvent, ModContainer, ModEnergyBuffer,
+    LevelTicksHost, MenuContainer, MenuPart, MenuSlotRulesEvent, ModContainer, ModEnergyBuffer,
     NeighborChangedEvent, OnBlockPlacedByEvent, ParticleKey, ParticleOptions, PlayerTickPostEvent,
     RandomSource, RegisterCommandsEvent, RegisterConfigsEvent, Registrar, RegistrationContext,
-    RunModCommandEvent, Screen, ScreenEvent, ScreenSlot, ServerHost, ServerStartedEvent,
+    RunModCommandEvent, Screen, ScreenEvent, ServerHost, ServerStartedEvent,
     ServerStoppingEvent, SoundSource, StateForPlacementEvent, Tag, TagsUpdatedEvent, Text,
     TicketController, TicketOwner, Transaction, ValidateTicketsEvent, WorldLifecycleEvent,
     WorldPhase, move_energy,
@@ -172,7 +172,6 @@ fn buffer_of(block: &str) -> Option<ModEnergyBuffer> {
             max_extract: DEFAULT_LIMIT,
             insert_faces: [true; 6],
             extract_faces: [true; 6],
-            facing: None,
         });
     }
     let kind = device_kind(block)?;
@@ -188,7 +187,6 @@ fn buffer_of(block: &str) -> Option<ModEnergyBuffer> {
         max_extract: transfer,
         insert_faces: [true; 6],
         extract_faces: [true; 6],
-        facing: None,
     })
 }
 
@@ -1480,8 +1478,8 @@ static QUEUE: Mutex<Vec<(LevelRef, [i32; 3])>> = Mutex::new(Vec::new());
 
 /// Connectors whose neighbour set changed since their connection booleans
 /// were last recomputed (slice 25): `neighbor_changed` runs on a
-/// `LevelWriteHost`, which can neither read capabilities nor write state,
-/// so it only queues here and the level pass recomputes. Keyed by
+/// `LevelTicksHost`, which carries no capability read here, so it only queues
+/// the position and the level pass (a `ServerHost`) recomputes it. Keyed by
 /// dimension (the hook carries no `LevelRef`).
 type ConnectionSet = HashSet<(String, [i32; 3])>;
 
@@ -2361,7 +2359,7 @@ impl Hooks for Mod {
             // (`Containers.dropContents` would otherwise drop it twice).
             r.block_container_keeps_contents(&block_key);
             if block == PLUG {
-                r.block_entity_capability(&ENERGY, &kind, |_, _, _, offer| {
+                r.block_entity_capability_offer(&ENERGY, &kind, |_, _, _, offer| {
                     // The handler re-checks liveness per call (`DynamicPlugEnergy::entity`):
                     // a ticking, unloaded or other-level block entity answers nothing, as
                     // the declaration route refuses it.
@@ -2370,7 +2368,7 @@ impl Hooks for Mod {
                     });
                 });
             } else {
-                r.block_entity_capability(&ENERGY, &kind, move |_, _, _, offer| {
+                r.block_entity_capability_offer(&ENERGY, &kind, move |_, _, _, offer| {
                     offer.offer(move |_, side| {
                         Box::new(DynamicDeviceEnergy { side, block }) as Box<dyn EnergyHandler>
                     });
@@ -2399,7 +2397,7 @@ impl Hooks for Mod {
         r.block_container(&controller_block, device_container());
         r.block_container_keeps_contents(&controller_block);
         r.menu_part(DEVICE_MENU, DeviceMenuPart);
-        r.block_entity_capability(&ENERGY, &controller_kind, |_, _, _, offer| {
+        r.block_entity_capability_offer(&ENERGY, &controller_kind, |_, _, _, offer| {
             offer.offer(|_, side| {
                 Box::new(DynamicDeviceEnergy {
                     side,
@@ -3359,7 +3357,7 @@ impl BlockPart for DevicePart {
     /// transfers; this host can neither read capabilities nor write the
     /// state, so the connector is queued dirty and the level pass (a
     /// `ServerHost`) recomputes its six booleans there.
-    fn neighbor_changed(&self, _level: &mut dyn LevelWriteHost, event: &mut NeighborChangedEvent) {
+    fn neighbor_changed(&self, _level: &mut dyn LevelTicksHost, event: &mut NeighborChangedEvent) {
         CONNECTION_DIRTY
             .lock()
             .expect("the dirty lock is held for one insert")
@@ -3484,8 +3482,6 @@ fn device_container() -> ModContainer {
         inputs: Vec::new(),
         outputs: Vec::new(),
         menu: Some(DEVICE_MENU.to_owned()),
-        // The cell is reached from every side: the faces are the world's.
-        facing: None,
     }
 }
 
@@ -3496,10 +3492,7 @@ fn device_menu_screen() -> Screen {
     Screen {
         width: 176.0,
         height: 166.0,
-        slots: vec![Some(ScreenSlot {
-            position: [80.0, 35.0],
-            no_item_icon: None,
-        })],
+        slots: vec![Some([80.0, 35.0])],
         inventory_y: 84.0,
         inventory_x: 8.0,
         ..Screen::default()
